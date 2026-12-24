@@ -1,0 +1,19 @@
+{
+  "name": "dryrun-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DryRun — technical debugging and interview rehearsal platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "clean": "npm run clean --workspaces --if-present"
+  }
+}
