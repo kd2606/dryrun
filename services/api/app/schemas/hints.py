@@ -5,11 +5,12 @@ from uuid import UUID
 
 from pydantic import Field
 
-from app.schemas.common import HintLevel, StrictModel
+from app.schemas.common import MAX_CODE_SUBMITTED_LENGTH, HintLevel, StrictModel
 
 
 class HintRequest(StrictModel):
     hint_level: HintLevel
+    current_code: str | None = Field(default=None, max_length=MAX_CODE_SUBMITTED_LENGTH)
 
 
 class HintResponse(StrictModel):

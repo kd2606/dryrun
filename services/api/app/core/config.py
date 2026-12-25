@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
@@ -48,6 +49,10 @@ class Settings(BaseSettings):
 
     supabase_http_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
 
+    # Optional Gemini configuration (falls back deterministically when omitted)
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
+
     @model_validator(mode="after")
     def validate_environment_requirements(self) -> Settings:
         require_https = self.app_env in ("staging", "production")
@@ -60,6 +65,12 @@ class Settings(BaseSettings):
             self.supabase_jwt_issuer = None
         if self.allowed_origins is not None and self.allowed_origins.strip() == "":
             self.allowed_origins = None
+
+        if self.gemini_api_key is not None and self.gemini_api_key.get_secret_value().strip() == "":
+            self.gemini_api_key = None
+        self.gemini_model = self.gemini_model.strip()
+        if not self.gemini_model or not re.fullmatch(r"[a-zA-Z0-9._-]+", self.gemini_model):
+            raise ValueError("GEMINI_MODEL must be a valid model identifier.")
 
         jwt_secret_value = (
             self.supabase_jwt_secret.get_secret_value().strip()

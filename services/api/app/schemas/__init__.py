@@ -2,10 +2,19 @@
 
 from app.schemas.attempts import (
     AttemptCreate,
+    AttemptListResponse,
     AttemptResponse,
     AttemptSubmit,
+    AttemptSubmitResponse,
+    EvaluationMethod,
+    ExplainRequest,
+    ExplainResponse,
+    ExplanationFeedback,
+    ExplanationVerdict,
     SpotAttemptSubmit,
     SpotEvaluationResponse,
+    TestCaseResult,
+    TestRunResult,
 )
 from app.schemas.common import (
     MAX_CODE_SUBMITTED_LENGTH,
@@ -22,17 +31,34 @@ from app.schemas.common import (
     TaskMode,
 )
 from app.schemas.hints import HintRequest, HintResponse
-from app.schemas.proofs import ProofRecord
+from app.schemas.proofs import (
+    PROOF_VERIFICATION_NOTE,
+    ProofAttemptSummary,
+    ProofCardResponse,
+    ProofCreateRequest,
+    ProofListResponse,
+    ProofRecord,
+    ProofVariantSummary,
+    ProofVisibilityUpdate,
+    PublicProofCard,
+)
 from app.schemas.tasks import SpotOption, TaskListResponse, TaskPublic
 
 __all__ = [
     "ApiErrorBody",
     "ApiErrorEnvelope",
     "AttemptCreate",
+    "AttemptListResponse",
     "AttemptResponse",
     "AttemptStatus",
     "AttemptSubmit",
+    "AttemptSubmitResponse",
     "Difficulty",
+    "EvaluationMethod",
+    "ExplainRequest",
+    "ExplainResponse",
+    "ExplanationFeedback",
+    "ExplanationVerdict",
     "HealthResponse",
     "HintLevel",
     "HintRequest",
@@ -41,7 +67,15 @@ __all__ = [
     "MAX_EXPLANATION_LENGTH",
     "MAX_LINE_NUMBER",
     "MAX_OPTION_ID_LENGTH",
+    "PROOF_VERIFICATION_NOTE",
+    "ProofAttemptSummary",
+    "ProofCardResponse",
+    "ProofCreateRequest",
+    "ProofListResponse",
     "ProofRecord",
+    "ProofVariantSummary",
+    "ProofVisibilityUpdate",
+    "PublicProofCard",
     "SpotAttemptSubmit",
     "SpotEvaluationResponse",
     "SpotOption",
@@ -49,4 +83,6 @@ __all__ = [
     "TaskListResponse",
     "TaskMode",
     "TaskPublic",
+    "TestCaseResult",
+    "TestRunResult",
 ]

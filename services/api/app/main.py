@@ -15,7 +15,8 @@ from app.core.security import (
     SecurityHeadersMiddleware,
 )
 from app.repositories.task_store import InMemoryTaskStore, SupabaseTaskStore, TaskStore
-from app.routers import attempts, health, tasks
+from app.routers import attempts, health, proofs, tasks
+from app.services.ai_evaluator import AiEvaluator
 
 
 def _build_task_store(settings: Settings) -> TaskStore:
@@ -38,6 +39,7 @@ def create_app(
     task_store: TaskStore | None = None,
     jwt_verifier: JwtVerifier | None = None,
     rate_limiter: BoundedRateLimiter | None = None,
+    ai_evaluator: AiEvaluator | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else get_settings()
     resolved_store = task_store if task_store is not None else _build_task_store(resolved_settings)
@@ -53,10 +55,14 @@ def create_app(
             max_clients=resolved_settings.rate_limit_max_clients,
         )
     )
+    resolved_ai_evaluator = (
+        ai_evaluator if ai_evaluator is not None else AiEvaluator.from_settings(resolved_settings)
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         yield
+        resolved_ai_evaluator.close()
         if isinstance(resolved_store, SupabaseTaskStore):
             resolved_store.close()
 
@@ -73,6 +79,7 @@ def create_app(
     app.state.task_store = resolved_store
     app.state.jwt_verifier = resolved_verifier
     app.state.rate_limiter = resolved_limiter
+    app.state.ai_evaluator = resolved_ai_evaluator
 
     register_exception_handlers(app)
 
@@ -87,7 +94,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=resolved_settings.allowed_origins_list,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         max_age=600,
     )
@@ -95,6 +102,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(tasks.router)
     app.include_router(attempts.router)
+    app.include_router(proofs.router)
 
     return app
 

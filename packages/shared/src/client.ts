@@ -2,20 +2,42 @@ import { z, type ZodType } from "zod";
 import {
   ApiErrorSchema,
   AttemptCreateSchema,
+  AttemptListResponseSchema,
   AttemptResponseSchema,
+  AttemptSubmitResponseSchema,
+  AttemptSubmitSchema,
+  ExplainRequestSchema,
+  ExplainResponseSchema,
   HealthResponseSchema,
   HintRequestSchema,
   HintResponseSchema,
+  ProofCardResponseSchema,
+  ProofCreateRequestSchema,
+  ProofListResponseSchema,
+  ProofRecordSchema,
+  ProofVisibilityUpdateSchema,
+  PublicProofCardSchema,
   SlugSchema,
   SpotAttemptSubmitSchema,
   SpotEvaluationResponseSchema,
   TaskListResponseSchema,
   TaskPublicSchema,
   type AttemptCreate,
+  type AttemptListResponse,
   type AttemptResponse,
+  type AttemptSubmit,
+  type AttemptSubmitResponse,
+  type ExplainRequest,
+  type ExplainResponse,
   type HealthResponse,
   type HintRequest,
   type HintResponse,
+  type ProofCardResponse,
+  type ProofCreateRequest,
+  type ProofListResponse,
+  type ProofRecord,
+  type ProofVisibilityUpdate,
+  type PublicProofCard,
   type SpotAttemptSubmit,
   type SpotEvaluationResponse,
   type Stack,
@@ -232,12 +254,59 @@ export class DryRunApiClient {
     );
   }
 
+  async listAttempts(signal?: AbortSignal): Promise<AttemptListResponse> {
+    return this.request("/v1/attempts", { method: "GET" }, AttemptListResponseSchema, {
+      requireAuth: true,
+      signal,
+    });
+  }
+
+  async getAttempt(attemptId: string, signal?: AbortSignal): Promise<AttemptResponse> {
+    const validId = UuidSchema.parse(attemptId);
+    return this.request(
+      `/v1/attempts/${encodeURIComponent(validId)}`,
+      { method: "GET" },
+      AttemptResponseSchema,
+      { requireAuth: true, signal }
+    );
+  }
+
   async createAttempt(input: AttemptCreate, signal?: AbortSignal): Promise<AttemptResponse> {
     const payload = AttemptCreateSchema.parse(input);
     return this.request(
       "/v1/attempts",
       { method: "POST", body: JSON.stringify(payload) },
       AttemptResponseSchema,
+      { requireAuth: true, signal }
+    );
+  }
+
+  async submitAttempt(
+    attemptId: string,
+    input: AttemptSubmit,
+    signal?: AbortSignal
+  ): Promise<AttemptSubmitResponse> {
+    const validId = UuidSchema.parse(attemptId);
+    const payload = AttemptSubmitSchema.parse(input);
+    return this.request(
+      `/v1/attempts/${encodeURIComponent(validId)}/submit`,
+      { method: "POST", body: JSON.stringify(payload) },
+      AttemptSubmitResponseSchema,
+      { requireAuth: true, signal }
+    );
+  }
+
+  async explainAttempt(
+    attemptId: string,
+    input: ExplainRequest,
+    signal?: AbortSignal
+  ): Promise<ExplainResponse> {
+    const validId = UuidSchema.parse(attemptId);
+    const payload = ExplainRequestSchema.parse(input);
+    return this.request(
+      `/v1/attempts/${encodeURIComponent(validId)}/explain`,
+      { method: "POST", body: JSON.stringify(payload) },
+      ExplainResponseSchema,
       { requireAuth: true, signal }
     );
   }
@@ -269,6 +338,48 @@ export class DryRunApiClient {
       { method: "POST", body: JSON.stringify(payload) },
       HintResponseSchema,
       { requireAuth: true, signal }
+    );
+  }
+
+  async createProof(input: ProofCreateRequest, signal?: AbortSignal): Promise<ProofCardResponse> {
+    const payload = ProofCreateRequestSchema.parse(input);
+    return this.request(
+      "/v1/proofs",
+      { method: "POST", body: JSON.stringify(payload) },
+      ProofCardResponseSchema,
+      { requireAuth: true, signal }
+    );
+  }
+
+  async listProofs(signal?: AbortSignal): Promise<ProofListResponse> {
+    return this.request("/v1/proofs", { method: "GET" }, ProofListResponseSchema, {
+      requireAuth: true,
+      signal,
+    });
+  }
+
+  async setProofVisibility(
+    proofId: string,
+    input: ProofVisibilityUpdate,
+    signal?: AbortSignal
+  ): Promise<ProofRecord> {
+    const validId = UuidSchema.parse(proofId);
+    const payload = ProofVisibilityUpdateSchema.parse(input);
+    return this.request(
+      `/v1/proofs/${encodeURIComponent(validId)}/visibility`,
+      { method: "PATCH", body: JSON.stringify(payload) },
+      ProofRecordSchema,
+      { requireAuth: true, signal }
+    );
+  }
+
+  async getPublicProof(shareSlug: string, signal?: AbortSignal): Promise<PublicProofCard> {
+    const validSlug = SlugSchema.parse(shareSlug);
+    return this.request(
+      `/v1/proofs/public/${encodeURIComponent(validSlug)}`,
+      { method: "GET" },
+      PublicProofCardSchema,
+      { signal }
     );
   }
 }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -15,6 +15,34 @@ from app.schemas.common import (
     StrictModel,
 )
 
+ExplanationVerdict = Literal["solid", "needs_clarity"]
+EvaluationMethod = Literal["automated_ai", "deterministic_fallback"]
+
+
+class TestCaseResult(StrictModel):
+    name: str = Field(min_length=1, max_length=300)
+    passed: bool
+    message: str | None = Field(default=None, max_length=2_000)
+
+
+class TestRunResult(StrictModel):
+    tests_passed: bool
+    passed_count: int = Field(ge=0)
+    failed_count: int = Field(ge=0)
+    timed_out: bool
+    duration_ms: int = Field(ge=0)
+    test_cases: list[TestCaseResult]
+    stderr_excerpt: str | None = Field(default=None, max_length=16_384)
+
+
+class ExplanationFeedback(StrictModel):
+    verdict: ExplanationVerdict
+    root_cause_identified: bool
+    fix_mechanism_clear: bool
+    feedback: str = Field(min_length=1, max_length=1_500)
+    follow_up_question: str | None = Field(default=None, max_length=400)
+    evaluation_method: EvaluationMethod
+
 
 class AttemptCreate(StrictModel):
     task_id: UUID
@@ -23,6 +51,10 @@ class AttemptCreate(StrictModel):
 class AttemptSubmit(StrictModel):
     code_submitted: str = Field(min_length=1, max_length=MAX_CODE_SUBMITTED_LENGTH)
     explanation_text: str | None = Field(default=None, max_length=MAX_EXPLANATION_LENGTH)
+
+
+class ExplainRequest(StrictModel):
+    explanation_text: str = Field(min_length=1, max_length=MAX_EXPLANATION_LENGTH)
 
 
 class SpotAttemptSubmit(StrictModel):
@@ -48,6 +80,21 @@ class AttemptResponse(StrictModel):
     completed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class AttemptListResponse(StrictModel):
+    attempts: list[AttemptResponse]
+
+
+class AttemptSubmitResponse(StrictModel):
+    attempt: AttemptResponse
+    test_result: TestRunResult
+    code_diff: str
+
+
+class ExplainResponse(StrictModel):
+    attempt: AttemptResponse
+    explanation_feedback: ExplanationFeedback
 
 
 class SpotEvaluationResponse(StrictModel):

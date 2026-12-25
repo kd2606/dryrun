@@ -13,6 +13,7 @@ from app.core.errors import ConflictError, ExternalServiceError
 from app.repositories.seed_data import TaskInternal, build_seed_tasks
 from app.schemas.attempts import AttemptResponse
 from app.schemas.common import AttemptStatus, Stack, TaskMode
+from app.schemas.proofs import ProofRecord
 from app.schemas.tasks import SpotOption
 
 logger = logging.getLogger(__name__)
@@ -41,8 +42,33 @@ class TaskStore(Protocol):
 
     def create_attempt(self, *, user_id: UUID, task_id: UUID) -> AttemptResponse: ...
 
+    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]: ...
+
     def get_attempt_for_user(
         self, *, attempt_id: UUID, user_id: UUID
+    ) -> AttemptResponse | None: ...
+
+    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None: ...
+
+    def update_code_submission(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        status: AttemptStatus,
+        code_submitted: str,
+        test_output_json: dict[str, Any],
+        tests_passed: bool,
+        completed_at: datetime | None,
+    ) -> AttemptResponse | None: ...
+
+    def update_explanation(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        explanation_text: str,
+        explanation_feedback_json: dict[str, Any],
     ) -> AttemptResponse | None: ...
 
     def update_spot_evaluation(
@@ -72,6 +98,29 @@ class TaskStore(Protocol):
         new_hints_used_count: int,
     ) -> HintLogRecord: ...
 
+    def create_proof_record(
+        self,
+        *,
+        user_id: UUID,
+        concept_tag: str,
+        baseline_attempt_id: UUID,
+        variant_attempt_id: UUID,
+        share_slug: str,
+        is_public: bool = False,
+    ) -> ProofRecord: ...
+
+    def list_proof_records_for_user(self, *, user_id: UUID) -> list[ProofRecord]: ...
+
+    def get_proof_record_for_user(
+        self, *, proof_id: UUID, user_id: UUID
+    ) -> ProofRecord | None: ...
+
+    def update_proof_visibility(
+        self, *, proof_id: UUID, user_id: UUID, is_public: bool
+    ) -> ProofRecord | None: ...
+
+    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None: ...
+
 
 class InMemoryTaskStore:
     """Thread-safe in-memory repository seeded for unit tests."""
@@ -83,6 +132,7 @@ class InMemoryTaskStore:
         self._tasks_by_slug: dict[str, TaskInternal] = {t.slug: t for t in seed}
         self._attempts: dict[UUID, AttemptResponse] = {}
         self._hint_logs: dict[tuple[UUID, int], HintLogRecord] = {}
+        self._proofs: dict[UUID, ProofRecord] = {}
 
     def list_active_tasks(
         self,
@@ -134,6 +184,11 @@ class InMemoryTaskStore:
             self._attempts[attempt.id] = attempt
         return attempt
 
+    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]:
+        with self._lock:
+            rows = [a for a in self._attempts.values() if a.user_id == user_id]
+        return sorted(rows, key=lambda a: (a.created_at, str(a.id)), reverse=True)
+
     def get_attempt_for_user(
         self, *, attempt_id: UUID, user_id: UUID
     ) -> AttemptResponse | None:
@@ -142,6 +197,62 @@ class InMemoryTaskStore:
             if attempt is None or attempt.user_id != user_id:
                 return None
             return attempt
+
+    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None:
+        with self._lock:
+            return self._attempts.get(attempt_id)
+
+    def update_code_submission(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        status: AttemptStatus,
+        code_submitted: str,
+        test_output_json: dict[str, Any],
+        tests_passed: bool,
+        completed_at: datetime | None,
+    ) -> AttemptResponse | None:
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            existing = self._attempts.get(attempt_id)
+            if existing is None or existing.user_id != user_id:
+                return None
+            updated = existing.model_copy(
+                update={
+                    "status": status,
+                    "code_submitted": code_submitted,
+                    "test_output_json": test_output_json,
+                    "tests_passed": tests_passed,
+                    "completed_at": completed_at,
+                    "updated_at": now,
+                }
+            )
+            self._attempts[attempt_id] = updated
+            return updated
+
+    def update_explanation(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        explanation_text: str,
+        explanation_feedback_json: dict[str, Any],
+    ) -> AttemptResponse | None:
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            existing = self._attempts.get(attempt_id)
+            if existing is None or existing.user_id != user_id:
+                return None
+            updated = existing.model_copy(
+                update={
+                    "explanation_text": explanation_text,
+                    "explanation_feedback_json": explanation_feedback_json,
+                    "updated_at": now,
+                }
+            )
+            self._attempts[attempt_id] = updated
+            return updated
 
     def update_spot_evaluation(
         self,
@@ -220,6 +331,65 @@ class InMemoryTaskStore:
                 }
             )
             return record
+
+    def create_proof_record(
+        self,
+        *,
+        user_id: UUID,
+        concept_tag: str,
+        baseline_attempt_id: UUID,
+        variant_attempt_id: UUID,
+        share_slug: str,
+        is_public: bool = False,
+    ) -> ProofRecord:
+        now = datetime.now(timezone.utc)
+        with self._lock:
+            if any(p.share_slug == share_slug for p in self._proofs.values()):
+                raise ConflictError("Share slug collision; please retry.", code="SLUG_CONFLICT")
+            proof = ProofRecord(
+                id=uuid4(),
+                user_id=user_id,
+                concept_tag=concept_tag,
+                baseline_attempt_id=baseline_attempt_id,
+                variant_attempt_id=variant_attempt_id,
+                share_slug=share_slug,
+                is_public=is_public,
+                created_at=now,
+            )
+            self._proofs[proof.id] = proof
+            return proof
+
+    def list_proof_records_for_user(self, *, user_id: UUID) -> list[ProofRecord]:
+        with self._lock:
+            rows = [p for p in self._proofs.values() if p.user_id == user_id]
+        return sorted(rows, key=lambda p: (p.created_at, str(p.id)), reverse=True)
+
+    def get_proof_record_for_user(
+        self, *, proof_id: UUID, user_id: UUID
+    ) -> ProofRecord | None:
+        with self._lock:
+            proof = self._proofs.get(proof_id)
+            if proof is None or proof.user_id != user_id:
+                return None
+            return proof
+
+    def update_proof_visibility(
+        self, *, proof_id: UUID, user_id: UUID, is_public: bool
+    ) -> ProofRecord | None:
+        with self._lock:
+            existing = self._proofs.get(proof_id)
+            if existing is None or existing.user_id != user_id:
+                return None
+            updated = existing.model_copy(update={"is_public": is_public})
+            self._proofs[proof_id] = updated
+            return updated
+
+    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None:
+        with self._lock:
+            for proof in self._proofs.values():
+                if proof.share_slug == share_slug and proof.is_public:
+                    return proof
+            return None
 
 
 _TASK_INTERNAL_SELECT = (
@@ -394,6 +564,20 @@ class SupabaseTaskStore:
             raise ExternalServiceError()
         return AttemptResponse.model_validate(rows[0])
 
+    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]:
+        rows = self._request(
+            "GET",
+            "/attempts",
+            params={
+                "select": "*",
+                "user_id": f"eq.{user_id}",
+                "order": "created_at.desc,id.desc",
+            },
+        ).json()
+        if not isinstance(rows, list):
+            raise ExternalServiceError()
+        return [AttemptResponse.model_validate(row) for row in rows]
+
     def get_attempt_for_user(
         self, *, attempt_id: UUID, user_id: UUID
     ) -> AttemptResponse | None:
@@ -406,6 +590,76 @@ class SupabaseTaskStore:
                 "user_id": f"eq.{user_id}",
                 "limit": "1",
             },
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return AttemptResponse.model_validate(rows[0])
+
+    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None:
+        rows = self._request(
+            "GET",
+            "/attempts",
+            params={
+                "select": "*",
+                "id": f"eq.{attempt_id}",
+                "limit": "1",
+            },
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return AttemptResponse.model_validate(rows[0])
+
+    def update_code_submission(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        status: AttemptStatus,
+        code_submitted: str,
+        test_output_json: dict[str, Any],
+        tests_passed: bool,
+        completed_at: datetime | None,
+    ) -> AttemptResponse | None:
+        rows = self._request(
+            "PATCH",
+            "/attempts",
+            params={
+                "id": f"eq.{attempt_id}",
+                "user_id": f"eq.{user_id}",
+            },
+            json_body={
+                "status": status,
+                "code_submitted": code_submitted,
+                "test_output_json": test_output_json,
+                "tests_passed": tests_passed,
+                "completed_at": completed_at.isoformat() if completed_at else None,
+            },
+            extra_headers={"Prefer": "return=representation"},
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return AttemptResponse.model_validate(rows[0])
+
+    def update_explanation(
+        self,
+        *,
+        attempt_id: UUID,
+        user_id: UUID,
+        explanation_text: str,
+        explanation_feedback_json: dict[str, Any],
+    ) -> AttemptResponse | None:
+        rows = self._request(
+            "PATCH",
+            "/attempts",
+            params={
+                "id": f"eq.{attempt_id}",
+                "user_id": f"eq.{user_id}",
+            },
+            json_body={
+                "explanation_text": explanation_text,
+                "explanation_feedback_json": explanation_feedback_json,
+            },
+            extra_headers={"Prefer": "return=representation"},
         ).json()
         if not isinstance(rows, list) or not rows:
             return None
@@ -494,3 +748,93 @@ class SupabaseTaskStore:
             json_body={"hints_used_count": new_hints_used_count},
         )
         return _parse_hint_log_row(rows[0])
+
+    def create_proof_record(
+        self,
+        *,
+        user_id: UUID,
+        concept_tag: str,
+        baseline_attempt_id: UUID,
+        variant_attempt_id: UUID,
+        share_slug: str,
+        is_public: bool = False,
+    ) -> ProofRecord:
+        rows = self._request(
+            "POST",
+            "/proof_records",
+            json_body={
+                "user_id": str(user_id),
+                "concept_tag": concept_tag,
+                "baseline_attempt_id": str(baseline_attempt_id),
+                "variant_attempt_id": str(variant_attempt_id),
+                "share_slug": share_slug,
+                "is_public": is_public,
+            },
+            extra_headers={"Prefer": "return=representation"},
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            raise ExternalServiceError()
+        return ProofRecord.model_validate(rows[0])
+
+    def list_proof_records_for_user(self, *, user_id: UUID) -> list[ProofRecord]:
+        rows = self._request(
+            "GET",
+            "/proof_records",
+            params={
+                "select": "*",
+                "user_id": f"eq.{user_id}",
+                "order": "created_at.desc,id.desc",
+            },
+        ).json()
+        if not isinstance(rows, list):
+            raise ExternalServiceError()
+        return [ProofRecord.model_validate(row) for row in rows]
+
+    def get_proof_record_for_user(
+        self, *, proof_id: UUID, user_id: UUID
+    ) -> ProofRecord | None:
+        rows = self._request(
+            "GET",
+            "/proof_records",
+            params={
+                "select": "*",
+                "id": f"eq.{proof_id}",
+                "user_id": f"eq.{user_id}",
+                "limit": "1",
+            },
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return ProofRecord.model_validate(rows[0])
+
+    def update_proof_visibility(
+        self, *, proof_id: UUID, user_id: UUID, is_public: bool
+    ) -> ProofRecord | None:
+        rows = self._request(
+            "PATCH",
+            "/proof_records",
+            params={
+                "id": f"eq.{proof_id}",
+                "user_id": f"eq.{user_id}",
+            },
+            json_body={"is_public": is_public},
+            extra_headers={"Prefer": "return=representation"},
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return ProofRecord.model_validate(rows[0])
+
+    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None:
+        rows = self._request(
+            "GET",
+            "/proof_records",
+            params={
+                "select": "*",
+                "share_slug": f"eq.{share_slug}",
+                "is_public": "eq.true",
+                "limit": "1",
+            },
+        ).json()
+        if not isinstance(rows, list) or not rows:
+            return None
+        return ProofRecord.model_validate(rows[0])

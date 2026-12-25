@@ -80,7 +80,8 @@ function registerStudent(db, payload) {
 
 module.exports = { registerStudent };
 $code$,
-    $test$const assert = require('node:assert/strict');
+    $test$const test = require('node:test');
+const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 const { registerStudent } = require('./solution');
 
@@ -98,73 +99,113 @@ function createDb() {
   return db;
 }
 
-// 1. First request inserts and returns 201.
-{
+test('first request inserts one row and returns 201', () => {
   const db = createDb();
-  const first = registerStudent(db, {
-    request_id: 'req-1001',
-    email: 'Asha.Rao@College.edu',
-    full_name: 'Asha Rao',
-  });
-  assert.equal(first.status, 201);
-  assert.equal(first.duplicate, false);
-  assert.equal(first.student.email, 'asha.rao@college.edu');
+  try {
+    const first = registerStudent(db, {
+      request_id: 'req-1001',
+      email: 'Asha.Rao@College.edu',
+      full_name: 'Asha Rao',
+    });
+    assert.equal(first.status, 201);
+    assert.equal(first.duplicate, false);
+    assert.equal(first.student.email, 'asha.rao@college.edu');
+    const { count } = db.prepare('SELECT COUNT(*) AS count FROM registrations').get();
+    assert.equal(count, 1);
+  } finally {
+    db.close();
+  }
+});
 
-  // 2. Retry with identical request_id returns existing row and 200 duplicate.
-  const retry = registerStudent(db, {
-    request_id: 'req-1001',
-    email: 'asha.rao@college.edu',
-    full_name: 'Asha Rao',
-  });
-  assert.equal(retry.status, 200);
-  assert.equal(retry.duplicate, true);
-  assert.equal(retry.student.id, first.student.id);
-
-  const { count } = db.prepare('SELECT COUNT(*) AS count FROM registrations').get();
-  assert.equal(count, 1);
-
-  // 3. Reusing request_id with a different payload raises 409.
-  assert.throws(
-    () =>
-      registerStudent(db, {
-        request_id: 'req-1001',
-        email: 'other@college.edu',
-        full_name: 'Other Student',
-      }),
-    (err) => err && err.status === 409
-  );
-  db.close();
-}
-
-// 4. Distinct request_id creates a separate row.
-{
+test('retrying identical request_id returns 200 duplicate without inserting another row', () => {
   const db = createDb();
-  const a = registerStudent(db, {
-    request_id: 'req-a',
-    email: 'a@college.edu',
-    full_name: 'Student A',
-  });
-  const b = registerStudent(db, {
-    request_id: 'req-b',
-    email: 'b@college.edu',
-    full_name: 'Student B',
-  });
-  assert.notEqual(a.student.id, b.student.id);
-  const { count } = db.prepare('SELECT COUNT(*) AS count FROM registrations').get();
-  assert.equal(count, 2);
-  db.close();
-}
+  try {
+    const first = registerStudent(db, {
+      request_id: 'req-1001',
+      email: 'Asha.Rao@College.edu',
+      full_name: 'Asha Rao',
+    });
+    const retry = registerStudent(db, {
+      request_id: 'req-1001',
+      email: 'asha.rao@college.edu',
+      full_name: 'Asha Rao',
+    });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.duplicate, true);
+    assert.equal(retry.student.id, first.student.id);
+    const { count } = db.prepare('SELECT COUNT(*) AS count FROM registrations').get();
+    assert.equal(count, 1);
+  } finally {
+    db.close();
+  }
+});
 
-// 5. Missing required fields raise 400.
-{
+test('reusing request_id with conflicting payload throws status 409', () => {
   const db = createDb();
-  assert.throws(
-    () => registerStudent(db, { request_id: 'req-missing' }),
-    (err) => err && err.status === 400
-  );
-  db.close();
-}
-$test$,
+  try {
+    registerStudent(db, {
+      request_id: 'req-1001',
+      email: 'asha.rao@college.edu',
+      full_name: 'Asha Rao',
+    });
+    assert.throws(
+      () =>
+        registerStudent(db, {
+          request_id: 'req-1001',
+          email: 'other@college.edu',
+          full_name: 'Other Student',
+        }),
+      (err) => err && err.status === 409
+    );
+    const { count } = db.prepare('SELECT COUNT(*) AS count FROM registrations').get();
+    assert.equal(count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('enforces uniqueness at the SQLite database layer', () => {
+  const db = createDb();
+  try {
+    registerStudent(db, {
+      request_id: 'req-db-unique',
+      email: 'db@college.edu',
+      full_name: 'DB Student',
+    });
+    assert.throws(
+      () =>
+        db
+          .prepare('INSERT INTO registrations (request_id, email, full_name) VALUES (?, ?, ?)')
+          .run('req-db-unique', 'second@college.edu', 'Second Student'),
+      /UNIQUE constraint failed/i
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('distinct request_ids create separate rows and missing fields throw 400', () => {
+  const db = createDb();
+  try {
+    const a = registerStudent(db, {
+      request_id: 'req-a',
+      email: 'a@college.edu',
+      full_name: 'Student A',
+    });
+    const b = registerStudent(db, {
+      request_id: 'req-b',
+      email: 'b@college.edu',
+      full_name: 'Student B',
+    });
+    assert.notEqual(a.student.id, b.student.id);
+    assert.throws(
+      () => registerStudent(db, { request_id: 'req-missing' }),
+      (err) => err && err.status === 400
+    );
+  } finally {
+    db.close();
+  }
+});$test$,
     NULL,
     NULL,
     NULL,
@@ -273,7 +314,8 @@ function handlePaymentWebhook(db, event) {
 
 module.exports = { handlePaymentWebhook };
 $code$,
-    $test$const assert = require('node:assert/strict');
+    $test$const test = require('node:test');
+const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 const { handlePaymentWebhook } = require('./solution');
 
@@ -297,88 +339,124 @@ function createDb() {
   return db;
 }
 
-// 1. First webhook credits wallet once; replay is a no-op.
-{
+test('first webhook credits wallet once and replay is a no-op', () => {
   const db = createDb();
-  const first = handlePaymentWebhook(db, {
-    event_id: 'evt-9001',
-    user_id: 'user-1',
-    amount_paise: 5000,
-  });
-  assert.equal(first.status, 200);
-  assert.equal(first.duplicate, false);
-  assert.equal(first.balance_paise, 15000);
+  try {
+    const first = handlePaymentWebhook(db, {
+      event_id: 'evt-9001',
+      user_id: 'user-1',
+      amount_paise: 5000,
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.duplicate, false);
+    assert.equal(first.balance_paise, 15000);
 
-  const replay = handlePaymentWebhook(db, {
-    event_id: 'evt-9001',
-    user_id: 'user-1',
-    amount_paise: 5000,
-  });
-  assert.equal(replay.status, 200);
-  assert.equal(replay.duplicate, true);
-  assert.equal(replay.balance_paise, 15000);
+    const replay = handlePaymentWebhook(db, {
+      event_id: 'evt-9001',
+      user_id: 'user-1',
+      amount_paise: 5000,
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.duplicate, true);
+    assert.equal(replay.balance_paise, 15000);
 
-  const { ledgerCount } = db
-    .prepare('SELECT COUNT(*) AS ledgerCount FROM wallet_ledger WHERE event_id = ?')
-    .get('evt-9001');
-  assert.equal(ledgerCount, 1);
+    const { ledgerCount } = db
+      .prepare('SELECT COUNT(*) AS ledgerCount FROM wallet_ledger WHERE event_id = ?')
+      .get('evt-9001');
+    assert.equal(ledgerCount, 1);
+  } finally {
+    db.close();
+  }
+});
 
-  // 2. Replaying event_id with tampered amount throws 409 and leaves balance untouched.
-  assert.throws(
-    () =>
-      handlePaymentWebhook(db, {
-        event_id: 'evt-9001',
-        user_id: 'user-1',
-        amount_paise: 99999,
-      }),
-    (err) => err && err.status === 409
-  );
-  const wallet = db.prepare('SELECT balance_paise FROM wallets WHERE user_id = ?').get('user-1');
-  assert.equal(wallet.balance_paise, 15000);
-  db.close();
-}
-
-// 3. Missing wallet throws 404 and leaves zero orphaned ledger entries.
-{
+test('replaying event_id with mismatched payload throws 409 and preserves balance', () => {
   const db = createDb();
-  assert.throws(
-    () =>
-      handlePaymentWebhook(db, {
-        event_id: 'evt-missing-wallet',
-        user_id: 'ghost-user',
-        amount_paise: 2500,
-      }),
-    (err) => err && err.status === 404
-  );
-  const { ledgerCount } = db.prepare('SELECT COUNT(*) AS ledgerCount FROM wallet_ledger').get();
-  assert.equal(ledgerCount, 0);
-  db.close();
-}
-
-// 4. Invalid amount_paise throws 400.
-{
-  const db = createDb();
-  for (const badAmount of [0, -100, 12.5, '500']) {
+  try {
+    handlePaymentWebhook(db, {
+      event_id: 'evt-9001',
+      user_id: 'user-1',
+      amount_paise: 5000,
+    });
     assert.throws(
       () =>
         handlePaymentWebhook(db, {
-          event_id: 'evt-bad-' + String(badAmount),
+          event_id: 'evt-9001',
           user_id: 'user-1',
-          amount_paise: badAmount,
+          amount_paise: 99999,
         }),
-      (err) => err && err.status === 400
+      (err) => err && err.status === 409
     );
+    const wallet = db.prepare('SELECT balance_paise FROM wallets WHERE user_id = ?').get('user-1');
+    assert.equal(wallet.balance_paise, 15000);
+  } finally {
+    db.close();
   }
-  db.close();
-}
-$test$,
+});
+
+test('enforces event_id uniqueness at the SQLite database layer', () => {
+  const db = createDb();
+  try {
+    handlePaymentWebhook(db, {
+      event_id: 'evt-unique',
+      user_id: 'user-1',
+      amount_paise: 1000,
+    });
+    assert.throws(
+      () =>
+        db
+          .prepare('INSERT INTO wallet_ledger (event_id, user_id, amount_paise) VALUES (?, ?, ?)')
+          .run('evt-unique', 'user-1', 1000),
+      /UNIQUE constraint failed/i
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test('missing wallet throws 404 and leaves zero orphaned ledger entries', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () =>
+        handlePaymentWebhook(db, {
+          event_id: 'evt-missing-wallet',
+          user_id: 'ghost-user',
+          amount_paise: 2500,
+        }),
+      (err) => err && err.status === 404
+    );
+    const { ledgerCount } = db.prepare('SELECT COUNT(*) AS ledgerCount FROM wallet_ledger').get();
+    assert.equal(ledgerCount, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('invalid amount_paise values throw 400', () => {
+  const db = createDb();
+  try {
+    for (const badAmount of [0, -100, 12.5, '500']) {
+      assert.throws(
+        () =>
+          handlePaymentWebhook(db, {
+            event_id: 'evt-bad-' + String(badAmount),
+            user_id: 'user-1',
+            amount_paise: badAmount,
+          }),
+        (err) => err && err.status === 400
+      );
+    }
+  } finally {
+    db.close();
+  }
+});$test$,
     NULL,
     NULL,
     NULL,
     $json$[
         "Two separate SQL writes without a transaction can leave the wallet credited even if the ledger insert fails (or vice versa). How do you enforce both atomicity and deduplication?",
         "Create a UNIQUE index on wallet_ledger(event_id), wrap the entire operation in BEGIN IMMEDIATE ... COMMIT (with ROLLBACK in catch), and insert the ledger row BEFORE updating wallets.balance_paise.",
-        "Inside BEGIN IMMEDIATE, run INSERT INTO wallet_ledger (event_id, user_id, amount_paise) VALUES (?, ?, ?) ON CONFLICT(event_id) DO NOTHING. If changes === 0, verify the existing ledger row matches (409 on mismatch) and return duplicate: true after COMMIT. Otherwise UPDATE wallets SET balance_paise = balance_paise + ? WHERE user_id = ?; if changes === 0 throw status = 404 (triggering ROLLBACK), else COMMIT and return the updated balance."
+        "First run CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_ledger_event_id ON wallet_ledger(event_id). Inside BEGIN IMMEDIATE, check wallet_ledger for event_id first (throw 409 on mismatched user_id or amount_paise, or COMMIT and return duplicate: true with current wallet balance). Otherwise verify the wallet exists (throw 404 if missing, triggering ROLLBACK), insert into wallet_ledger, update wallets.balance_paise, and COMMIT."
     ]$json$::jsonb,
     '11111111-1111-4111-8111-111111111101',
     true

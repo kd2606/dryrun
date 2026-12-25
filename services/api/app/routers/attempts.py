@@ -14,13 +14,42 @@ from app.core.security import AuthenticatedUser, get_current_user
 from app.repositories.task_store import TaskStore
 from app.schemas.attempts import (
     AttemptCreate,
+    AttemptListResponse,
     AttemptResponse,
+    AttemptSubmit,
+    AttemptSubmitResponse,
+    ExplainRequest,
+    ExplainResponse,
     SpotAttemptSubmit,
     SpotEvaluationResponse,
 )
 from app.schemas.hints import HintRequest, HintResponse
+from app.services.ai_evaluator import AiEvaluator
+from app.services.runner import compute_unified_diff, run_node_tests
 
 router = APIRouter(prefix="/v1/attempts", tags=["attempts"])
+
+
+@router.get("", response_model=AttemptListResponse)
+def list_attempts(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> AttemptListResponse:
+    store: TaskStore = request.app.state.task_store
+    return AttemptListResponse(attempts=store.list_attempts_for_user(user_id=current_user.id))
+
+
+@router.get("/{attempt_id}", response_model=AttemptResponse)
+def get_attempt(
+    attempt_id: UUID,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> AttemptResponse:
+    store: TaskStore = request.app.state.task_store
+    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    if attempt is None:
+        raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
+    return attempt
 
 
 @router.post("", response_model=AttemptResponse, status_code=status.HTTP_201_CREATED)
@@ -34,6 +63,111 @@ def create_attempt(
     if task is None:
         raise NotFoundError("Active task not found.", code="TASK_NOT_FOUND")
     return store.create_attempt(user_id=current_user.id, task_id=task.id)
+
+
+@router.post("/{attempt_id}/submit", response_model=AttemptSubmitResponse)
+def submit_workbench_attempt(
+    attempt_id: UUID,
+    payload: AttemptSubmit,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> AttemptSubmitResponse:
+    store: TaskStore = request.app.state.task_store
+    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    if attempt is None:
+        raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
+
+    task = store.get_task_by_id(attempt.task_id)
+    if task is None:
+        raise NotFoundError("Associated task not found.", code="TASK_NOT_FOUND")
+
+    if task.mode != "workbench":
+        raise BadRequestError(
+            "This task does not support workbench code submission.",
+            code="INVALID_TASK_MODE",
+        )
+
+    test_result = run_node_tests(
+        code_submitted=payload.code_submitted,
+        test_code=task.test_code,
+    )
+    code_diff = compute_unified_diff(task.starter_code, payload.code_submitted)
+
+    persisted_output = test_result.model_dump(mode="json")
+    persisted_output["code_diff"] = code_diff
+
+    now = datetime.now(timezone.utc)
+    updated_attempt = store.update_code_submission(
+        attempt_id=attempt.id,
+        user_id=current_user.id,
+        status="passed" if test_result.tests_passed else "in_progress",
+        code_submitted=payload.code_submitted,
+        test_output_json=persisted_output,
+        tests_passed=test_result.tests_passed,
+        completed_at=now if test_result.tests_passed else None,
+    )
+    if updated_attempt is None:
+        raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
+
+    return AttemptSubmitResponse(
+        attempt=updated_attempt,
+        test_result=test_result,
+        code_diff=code_diff,
+    )
+
+
+@router.post("/{attempt_id}/explain", response_model=ExplainResponse)
+def explain_attempt(
+    attempt_id: UUID,
+    payload: ExplainRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> ExplainResponse:
+    store: TaskStore = request.app.state.task_store
+    ai_evaluator: AiEvaluator = request.app.state.ai_evaluator
+
+    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    if attempt is None:
+        raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
+
+    if not attempt.tests_passed:
+        raise ConflictError(
+            "Deterministic tests must pass before submitting a debugging explanation.",
+            code="TESTS_NOT_PASSED",
+        )
+
+    task = store.get_task_by_id(attempt.task_id)
+    if task is None:
+        raise NotFoundError("Associated task not found.", code="TASK_NOT_FOUND")
+
+    code_diff = ""
+    if isinstance(attempt.test_output_json, dict) and isinstance(
+        attempt.test_output_json.get("code_diff"), str
+    ):
+        code_diff = attempt.test_output_json["code_diff"]
+    elif attempt.code_submitted:
+        code_diff = compute_unified_diff(task.starter_code, attempt.code_submitted)
+
+    feedback = ai_evaluator.evaluate_explanation(
+        task_title=task.title,
+        scenario_md=task.scenario_md,
+        code_diff=code_diff,
+        explanation_text=payload.explanation_text,
+    )
+
+    updated_attempt = store.update_explanation(
+        attempt_id=attempt.id,
+        user_id=current_user.id,
+        explanation_text=payload.explanation_text,
+        explanation_feedback_json=feedback.model_dump(mode="json"),
+    )
+    if updated_attempt is None:
+        raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
+
+    return ExplainResponse(
+        attempt=updated_attempt,
+        explanation_feedback=feedback,
+    )
 
 
 @router.post("/{attempt_id}/spot", response_model=SpotEvaluationResponse)
@@ -122,6 +256,8 @@ def request_hint(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> HintResponse:
     store: TaskStore = request.app.state.task_store
+    ai_evaluator: AiEvaluator = request.app.state.ai_evaluator
+
     attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
     if attempt is None:
         raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
@@ -135,14 +271,22 @@ def request_hint(
     )
     by_level = {log.hint_level: log for log in existing_logs}
     requested_level = payload.hint_level
+    base_hint = task.hints_json[requested_level - 1]
 
     # Idempotent replay if the hint level was already unlocked for this attempt.
     if requested_level in by_level:
         unlocked = by_level[requested_level]
+        hint_text = ai_evaluator.adapt_hint(
+            task_title=task.title,
+            scenario_md=task.scenario_md,
+            hint_level=requested_level,
+            base_hint=base_hint,
+            current_code=payload.current_code,
+        )
         return HintResponse(
             attempt_id=attempt.id,
             hint_level=requested_level,
-            hint_text=task.hints_json[requested_level - 1],
+            hint_text=hint_text,
             hints_used_count=max(by_level.keys()),
             requested_at=unlocked.requested_at,
         )
@@ -173,10 +317,17 @@ def request_hint(
         else:
             raise
 
+    hint_text = ai_evaluator.adapt_hint(
+        task_title=task.title,
+        scenario_md=task.scenario_md,
+        hint_level=requested_level,
+        base_hint=base_hint,
+        current_code=payload.current_code,
+    )
     return HintResponse(
         attempt_id=attempt.id,
         hint_level=requested_level,
-        hint_text=task.hints_json[requested_level - 1],
+        hint_text=hint_text,
         hints_used_count=requested_level,
         requested_at=logged.requested_at,
     )
