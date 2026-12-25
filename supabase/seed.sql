@@ -601,3 +601,190 @@ ON CONFLICT (slug) DO UPDATE SET
     hints_json = EXCLUDED.hints_json,
     variant_of_task_id = EXCLUDED.variant_of_task_id,
     is_active = EXCLUDED.is_active;
+
+-- ---------------------------------------------------------------------------
+-- Task 4 (Spot-the-Bug Mobile Drill): Missing await on async balance check
+-- ---------------------------------------------------------------------------
+
+INSERT INTO public.tasks (
+    id,
+    slug,
+    title,
+    stack,
+    mode,
+    concept_tag,
+    difficulty,
+    scenario_md,
+    starter_code,
+    test_code,
+    spot_bug_line,
+    spot_options_json,
+    spot_correct_option_id,
+    hints_json,
+    variant_of_task_id,
+    is_active
+) VALUES (
+    '11111111-1111-4111-8111-111111111104',
+    'spot-async-missing-await',
+    'Spot the Bypassed Withdrawal Balance Check',
+    'node-sql',
+    'spot-the-bug',
+    'async-correctness',
+    'easy',
+    $md$### Mobile Bug Drill
+`checkSufficientBalance` is an `async` function returning `Promise<boolean>`. In production, users with a `0` paise balance are receiving `status: 200` and negative wallet balances on withdrawal requests.
+
+Tap the **exact line** introducing the bug and select the true root cause.$md$,
+    $code$async function approveWithdrawal(db, userId, amountPaise) {
+  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+    return { ok: false, status: 400 };
+  }
+  const hasFunds = checkSufficientBalance(db, userId, amountPaise);
+  if (!hasFunds) {
+    return { ok: false, status: 402 };
+  }
+  await db.run(
+    'UPDATE wallets SET balance_paise = balance_paise - ? WHERE user_id = ?',
+    [amountPaise, userId]
+  );
+  return { ok: true, status: 200 };
+}$code$,
+    $test$const assert = require('node:assert/strict');
+async function checkSufficientBalance() { return false; }
+assert.equal(Boolean(checkSufficientBalance()), true);
+assert.equal(await checkSufficientBalance(), false);
+$test$,
+    5,
+    $json$[
+        {
+            "id": "opt_missing_await",
+            "label": "checkSufficientBalance returns a Promise; omitting await makes hasFunds a truthy Promise object, bypassing the !hasFunds guard on every withdrawal."
+        },
+        {
+            "id": "opt_safe_integer",
+            "label": "Number.isSafeInteger rejects valid integer amounts returned by SQLite as strings, silently skipping the balance check."
+        },
+        {
+            "id": "opt_update_order",
+            "label": "Calling await db.run(...) after the conditional causes JavaScript to hoist the UPDATE statement above the if (!hasFunds) guard."
+        }
+    ]$json$::jsonb,
+    'opt_missing_await',
+    $json$[
+        "Look at the return type of an async helper when called inside approveWithdrawal.",
+        "In JavaScript, is a pending Promise object truthy or falsy when evaluated in if (!hasFunds)?",
+        "Line 5 omits await before checkSufficientBalance(...), so !hasFunds is always false regardless of the resolved boolean."
+    ]$json$::jsonb,
+    NULL,
+    true
+)
+ON CONFLICT (slug) DO UPDATE SET
+    title = EXCLUDED.title,
+    stack = EXCLUDED.stack,
+    mode = EXCLUDED.mode,
+    concept_tag = EXCLUDED.concept_tag,
+    difficulty = EXCLUDED.difficulty,
+    scenario_md = EXCLUDED.scenario_md,
+    starter_code = EXCLUDED.starter_code,
+    test_code = EXCLUDED.test_code,
+    spot_bug_line = EXCLUDED.spot_bug_line,
+    spot_options_json = EXCLUDED.spot_options_json,
+    spot_correct_option_id = EXCLUDED.spot_correct_option_id,
+    hints_json = EXCLUDED.hints_json,
+    variant_of_task_id = EXCLUDED.variant_of_task_id,
+    is_active = EXCLUDED.is_active;
+
+-- ---------------------------------------------------------------------------
+-- Task 5 (Spot-the-Bug Mobile Drill): Unscoped UPDATE (IDOR)
+-- ---------------------------------------------------------------------------
+
+INSERT INTO public.tasks (
+    id,
+    slug,
+    title,
+    stack,
+    mode,
+    concept_tag,
+    difficulty,
+    scenario_md,
+    starter_code,
+    test_code,
+    spot_bug_line,
+    spot_options_json,
+    spot_correct_option_id,
+    hints_json,
+    variant_of_task_id,
+    is_active
+) VALUES (
+    '11111111-1111-4111-8111-111111111105',
+    'spot-sql-unscoped-update',
+    'Spot the Cross-Tenant Order Cancellation Bug',
+    'node-sql',
+    'spot-the-bug',
+    'authorization',
+    'medium',
+    $md$### Mobile Bug Drill
+Security testing shows any authenticated user can send another customer's `orderId` to `cancelOrder` and receive `{ ok: true, status: 200 }`, cancelling an order they do not own.
+
+Tap the **exact line** introducing the authorization flaw and select the true root cause.$md$,
+    $code$function cancelOrder(db, currentUserId, orderId) {
+  if (!currentUserId || !orderId) {
+    return { ok: false, status: 400 };
+  }
+  const result = db
+    .prepare(
+      'UPDATE orders SET status = ? WHERE id = ?'
+    )
+    .run('cancelled', orderId);
+  if (result.changes === 0) {
+    return { ok: false, status: 404 };
+  }
+  return { ok: true, status: 200 };
+}$code$,
+    $test$const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync(':memory:');
+db.exec("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, status TEXT NOT NULL); INSERT INTO orders VALUES (42, 'victim', 'active');");
+const scoped = db.prepare('UPDATE orders SET status = ? WHERE id = ? AND user_id = ?').run('cancelled', 42, 'attacker');
+assert.equal(scoped.changes, 0);
+db.close();
+$test$,
+    7,
+    $json$[
+        {
+            "id": "opt_missing_tenant_scope",
+            "label": "The UPDATE WHERE clause filters only by id = ? and omits AND user_id = ?, letting any authenticated user cancel another user's order (IDOR)."
+        },
+        {
+            "id": "opt_sql_injection",
+            "label": "Passing 'cancelled' and orderId to .run() concatenates raw SQL strings and permits arbitrary SQL injection."
+        },
+        {
+            "id": "opt_changes_check",
+            "label": "Checking result.changes === 0 instead of result.lastInsertRowid === 0 causes SQLite UPDATE queries to always report success."
+        }
+    ]$json$::jsonb,
+    'opt_missing_tenant_scope',
+    $json$[
+        "Notice which parameter is validated at the top of cancelOrder but never bound into the SQL query.",
+        "If User A submits User B's orderId, which row does WHERE id = ? modify?",
+        "Line 7 lacks tenant scoping: change WHERE id = ? to WHERE id = ? AND user_id = ? and pass currentUserId to .run('cancelled', orderId, currentUserId)."
+    ]$json$::jsonb,
+    NULL,
+    true
+)
+ON CONFLICT (slug) DO UPDATE SET
+    title = EXCLUDED.title,
+    stack = EXCLUDED.stack,
+    mode = EXCLUDED.mode,
+    concept_tag = EXCLUDED.concept_tag,
+    difficulty = EXCLUDED.difficulty,
+    scenario_md = EXCLUDED.scenario_md,
+    starter_code = EXCLUDED.starter_code,
+    test_code = EXCLUDED.test_code,
+    spot_bug_line = EXCLUDED.spot_bug_line,
+    spot_options_json = EXCLUDED.spot_options_json,
+    spot_correct_option_id = EXCLUDED.spot_correct_option_id,
+    hints_json = EXCLUDED.hints_json,
+    variant_of_task_id = EXCLUDED.variant_of_task_id,
+    is_active = EXCLUDED.is_active;

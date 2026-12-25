@@ -24,6 +24,9 @@ export type AttemptStatus = z.infer<typeof AttemptStatusSchema>;
 export const HintLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)]);
 export type HintLevel = z.infer<typeof HintLevelSchema>;
 
+export const HintSourceSchema = z.enum(["ai_adapted", "curated_static"]);
+export type HintSource = z.infer<typeof HintSourceSchema>;
+
 export const ExplanationVerdictSchema = z.enum(["solid", "needs_clarity"]);
 export type ExplanationVerdict = z.infer<typeof ExplanationVerdictSchema>;
 
@@ -210,6 +213,7 @@ export const HintResponseSchema = z
     attempt_id: z.string().uuid(),
     hint_level: HintLevelSchema,
     hint_text: z.string().min(1),
+    hint_source: HintSourceSchema,
     hints_used_count: z.number().int().min(1).max(3),
     requested_at: z.string().datetime({ offset: true }),
   })

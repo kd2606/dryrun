@@ -529,4 +529,138 @@ def build_seed_tasks() -> tuple[TaskInternal, ...]:
         created_at=_SEED_CREATED_AT,
     )
 
-    return (task_1, task_2, task_3)
+    task_4 = TaskInternal(
+        id=UUID("11111111-1111-4111-8111-111111111104"),
+        slug="spot-async-missing-await",
+        title="Spot the Bypassed Withdrawal Balance Check",
+        stack="node-sql",
+        mode="spot-the-bug",
+        concept_tag="async-correctness",
+        difficulty="easy",
+        scenario_md=(
+            "### Mobile Bug Drill\n"
+            "`checkSufficientBalance` is an `async` function returning `Promise<boolean>`. "
+            "In production, users with a `0` paise balance are receiving `status: 200` and "
+            "negative wallet balances on withdrawal requests.\n\n"
+            "Tap the **exact line** introducing the bug and select the true root cause."
+        ),
+        starter_code=(
+            "async function approveWithdrawal(db, userId, amountPaise) {\n"
+            "  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {\n"
+            "    return { ok: false, status: 400 };\n"
+            "  }\n"
+            "  const hasFunds = checkSufficientBalance(db, userId, amountPaise);\n"
+            "  if (!hasFunds) {\n"
+            "    return { ok: false, status: 402 };\n"
+            "  }\n"
+            "  await db.run(\n"
+            "    'UPDATE wallets SET balance_paise = balance_paise - ? WHERE user_id = ?',\n"
+            "    [amountPaise, userId]\n"
+            "  );\n"
+            "  return { ok: true, status: 200 };\n"
+            "}"
+        ),
+        test_code="assert.equal(res.status, 402); // PRIVATE_SENTINEL_TEST_CODE_ASYNC",
+        spot_bug_line=5,
+        spot_options_json=(
+            SpotOption(
+                id="opt_missing_await",
+                label=(
+                    "checkSufficientBalance returns a Promise; omitting await makes hasFunds "
+                    "a truthy Promise object, bypassing the !hasFunds guard on every withdrawal."
+                ),
+            ),
+            SpotOption(
+                id="opt_safe_integer",
+                label=(
+                    "Number.isSafeInteger rejects valid integer amounts returned by SQLite "
+                    "as strings, silently skipping the balance check."
+                ),
+            ),
+            SpotOption(
+                id="opt_update_order",
+                label=(
+                    "Calling await db.run(...) after the conditional causes JavaScript to hoist "
+                    "the UPDATE statement above the if (!hasFunds) guard."
+                ),
+            ),
+        ),
+        spot_correct_option_id="opt_missing_await",
+        hints_json=(
+            "Look at the return type of an async helper when called inside approveWithdrawal.",
+            "In JavaScript, is a pending Promise object truthy or falsy when evaluated in if (!hasFunds)?",
+            "Line 5 omits await before checkSufficientBalance(...), so !hasFunds is always false regardless of the resolved boolean.",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_5 = TaskInternal(
+        id=UUID("11111111-1111-4111-8111-111111111105"),
+        slug="spot-sql-unscoped-update",
+        title="Spot the Cross-Tenant Order Cancellation Bug",
+        stack="node-sql",
+        mode="spot-the-bug",
+        concept_tag="authorization",
+        difficulty="medium",
+        scenario_md=(
+            "### Mobile Bug Drill\n"
+            "Security testing shows any authenticated user can send another customer's "
+            "`orderId` to `cancelOrder` and receive `{ ok: true, status: 200 }`, cancelling "
+            "an order they do not own.\n\n"
+            "Tap the **exact line** introducing the authorization flaw and select the true root cause."
+        ),
+        starter_code=(
+            "function cancelOrder(db, currentUserId, orderId) {\n"
+            "  if (!currentUserId || !orderId) {\n"
+            "    return { ok: false, status: 400 };\n"
+            "  }\n"
+            "  const result = db\n"
+            "    .prepare(\n"
+            "      'UPDATE orders SET status = ? WHERE id = ?'\n"
+            "    )\n"
+            "    .run('cancelled', orderId);\n"
+            "  if (result.changes === 0) {\n"
+            "    return { ok: false, status: 404 };\n"
+            "  }\n"
+            "  return { ok: true, status: 200 };\n"
+            "}"
+        ),
+        test_code="assert.equal(res.status, 404); // PRIVATE_SENTINEL_TEST_CODE_IDOR",
+        spot_bug_line=7,
+        spot_options_json=(
+            SpotOption(
+                id="opt_missing_tenant_scope",
+                label=(
+                    "The UPDATE WHERE clause filters only by id = ? and omits AND user_id = ?, "
+                    "letting any authenticated user cancel another user's order (IDOR)."
+                ),
+            ),
+            SpotOption(
+                id="opt_sql_injection",
+                label=(
+                    "Passing 'cancelled' and orderId to .run() concatenates raw SQL strings "
+                    "and permits arbitrary SQL injection."
+                ),
+            ),
+            SpotOption(
+                id="opt_changes_check",
+                label=(
+                    "Checking result.changes === 0 instead of result.lastInsertRowid === 0 "
+                    "causes SQLite UPDATE queries to always report success."
+                ),
+            ),
+        ),
+        spot_correct_option_id="opt_missing_tenant_scope",
+        hints_json=(
+            "Notice which parameter is validated at the top of cancelOrder but never bound into the SQL query.",
+            "If User A submits User B's orderId, which row does WHERE id = ? modify?",
+            "Line 7 lacks tenant scoping: change WHERE id = ? to WHERE id = ? AND user_id = ? and pass currentUserId to .run('cancelled', orderId, currentUserId).",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    return (task_1, task_2, task_3, task_4, task_5)

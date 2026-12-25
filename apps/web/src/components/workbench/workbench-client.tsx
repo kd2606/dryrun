@@ -621,7 +621,10 @@ export function WorkbenchClient({
                     className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100"
                   >
                     <p className="mb-1 font-mono text-[11px] font-medium text-amber-300">
-                      Hint {hint.hint_level} / 3 · Curated or adapted to your current draft
+                      Hint {hint.hint_level} / 3 ·{" "}
+                      {hint.hint_source === "ai_adapted"
+                        ? "Adapted to your draft"
+                        : "Curated hint"}
                     </p>
                     <p>{hint.hint_text}</p>
                   </div>

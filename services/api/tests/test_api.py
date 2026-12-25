@@ -30,6 +30,8 @@ PRIVATE_SENTINELS = (
     "PRIVATE_SENTINEL_TEST_CODE_REG",
     "PRIVATE_SENTINEL_TEST_CODE_WEBHOOK",
     "PRIVATE_SENTINEL_TEST_CODE_SPOT",
+    "PRIVATE_SENTINEL_TEST_CODE_ASYNC",
+    "PRIVATE_SENTINEL_TEST_CODE_IDOR",
 )
 SPOT_TASK_ID = "11111111-1111-4111-8111-111111111103"
 WORKBENCH_TASK_ID = "11111111-1111-4111-8111-111111111101"
@@ -121,17 +123,20 @@ def test_list_tasks_and_filters_never_leak_answer_keys(client: TestClient) -> No
     response = client.get("/v1/tasks")
     assert response.status_code == 200
     body = response.json()
-    assert len(body["tasks"]) == 3
+    assert len(body["tasks"]) == 5
     _assert_no_private_task_keys(body)
     _assert_no_test_code_sentinels(response.text)
 
     spot_resp = client.get("/v1/tasks", params={"mode": "spot-the-bug", "stack": "node-sql"})
     assert spot_resp.status_code == 200
     spot_tasks = spot_resp.json()["tasks"]
-    assert len(spot_tasks) == 1
-    assert spot_tasks[0]["slug"] == "spot-sql-join-inflation"
-    assert len(spot_tasks[0]["starter_code"].splitlines()) == 14
-    assert "INNER JOIN order_items" in spot_tasks[0]["starter_code"].splitlines()[7]
+    assert len(spot_tasks) == 3
+    spot_by_slug = {task["slug"]: task for task in spot_tasks}
+    assert "spot-sql-join-inflation" in spot_by_slug
+    assert "spot-async-missing-await" in spot_by_slug
+    assert "spot-sql-unscoped-update" in spot_by_slug
+    assert len(spot_by_slug["spot-sql-join-inflation"]["starter_code"].splitlines()) == 14
+    assert "INNER JOIN order_items" in spot_by_slug["spot-sql-join-inflation"]["starter_code"].splitlines()[7]
     _assert_no_private_task_keys(spot_tasks)
     _assert_no_test_code_sentinels(spot_resp.text)
 

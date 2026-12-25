@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import Settings
 from app.schemas.attempts import ExplanationFeedback, ExplanationVerdict
+from app.schemas.hints import HintSource
 
 logger = logging.getLogger(__name__)
 
@@ -342,7 +343,7 @@ class AiEvaluator:
             evaluation_method="automated_ai",
         )
 
-    def adapt_hint(
+    def adapt_hint_with_source(
         self,
         *,
         task_title: str,
@@ -350,9 +351,9 @@ class AiEvaluator:
         hint_level: int,
         base_hint: str,
         current_code: str | None,
-    ) -> str:
+    ) -> tuple[str, HintSource]:
         if not self._api_key or not current_code or not current_code.strip():
-            return base_hint
+            return base_hint, "curated_static"
 
         safe_title = _escape_delimiter_tag(task_title, "task_title")
         safe_scenario = _escape_delimiter_tag(scenario_md, "scenario")
@@ -385,14 +386,34 @@ class AiEvaluator:
             timeout_seconds=_HINT_TIMEOUT_SECONDS,
         )
         if raw_text is None:
-            return base_hint
+            return base_hint, "curated_static"
 
         try:
             parsed_json = json.loads(raw_text)
             validated = _GeminiHintPayload.model_validate(parsed_json)
         except (ValueError, ValidationError):
             logger.warning("Gemini hint output failed validation; using static hint.")
-            return base_hint
+            return base_hint, "curated_static"
 
         adapted = validated.hint_text.strip()
-        return adapted if adapted else base_hint
+        if adapted:
+            return adapted, "ai_adapted"
+        return base_hint, "curated_static"
+
+    def adapt_hint(
+        self,
+        *,
+        task_title: str,
+        scenario_md: str,
+        hint_level: int,
+        base_hint: str,
+        current_code: str | None,
+    ) -> str:
+        text, _source = self.adapt_hint_with_source(
+            task_title=task_title,
+            scenario_md=scenario_md,
+            hint_level=hint_level,
+            base_hint=base_hint,
+            current_code=current_code,
+        )
+        return text

@@ -276,7 +276,7 @@ def request_hint(
     # Idempotent replay if the hint level was already unlocked for this attempt.
     if requested_level in by_level:
         unlocked = by_level[requested_level]
-        hint_text = ai_evaluator.adapt_hint(
+        hint_text, hint_source = ai_evaluator.adapt_hint_with_source(
             task_title=task.title,
             scenario_md=task.scenario_md,
             hint_level=requested_level,
@@ -287,6 +287,7 @@ def request_hint(
             attempt_id=attempt.id,
             hint_level=requested_level,
             hint_text=hint_text,
+            hint_source=hint_source,
             hints_used_count=max(by_level.keys()),
             requested_at=unlocked.requested_at,
         )
@@ -317,7 +318,7 @@ def request_hint(
         else:
             raise
 
-    hint_text = ai_evaluator.adapt_hint(
+    hint_text, hint_source = ai_evaluator.adapt_hint_with_source(
         task_title=task.title,
         scenario_md=task.scenario_md,
         hint_level=requested_level,
@@ -328,6 +329,7 @@ def request_hint(
         attempt_id=attempt.id,
         hint_level=requested_level,
         hint_text=hint_text,
+        hint_source=hint_source,
         hints_used_count=requested_level,
         requested_at=logged.requested_at,
     )

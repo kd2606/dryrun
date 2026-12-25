@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "DryRun",
+    "slug": "dryrun",
+    "version": "0.1.0",
+    "scheme": "dryrun",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09090B",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "dev.dryrun.mobile"
+    },
+    "android": {
+      "package": "dev.dryrun.mobile",
+      "softwareKeyboardLayoutMode": "resize"
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store"
+    ]
+  }
+}

@@ -453,6 +453,7 @@ def test_contextual_hint_adapts_with_gemini_and_falls_back_to_static() -> None:
     )
     assert h1.status_code == 200
     assert "registerStudent" in h1.json()["hint_text"]
+    assert h1.json()["hint_source"] == "ai_adapted"
     assert h1.json()["hints_used_count"] == 1
 
     # Skipping to 3 still returns 409
@@ -480,7 +481,48 @@ def test_contextual_hint_adapts_with_gemini_and_falls_back_to_static() -> None:
         headers=headers,
     )
     assert h1_static.status_code == 200
+    assert h1_static.json()["hint_source"] == "curated_static"
     assert "SELECT-then-INSERT" in h1_static.json()["hint_text"]
+
+
+def test_new_spot_drills_evaluate_deterministically_without_leaking_answers() -> None:
+    secret = secrets.token_hex(32)
+    client = _build_client(secret)
+    headers = _auth_header(secret)
+
+    cases = [
+        ("spot-async-missing-await", "11111111-1111-4111-8111-111111111104", 5, "opt_missing_await", "opt_safe_integer"),
+        ("spot-sql-unscoped-update", "11111111-1111-4111-8111-111111111105", 7, "opt_missing_tenant_scope", "opt_sql_injection"),
+    ]
+    for slug, task_id, bug_line, good_opt, bad_opt in cases:
+        task_resp = client.get(f"/v1/tasks/{slug}")
+        assert task_resp.status_code == 200
+        body = task_resp.json()
+        assert "spot_bug_line" not in body
+        assert "spot_correct_option_id" not in body
+        assert "test_code" not in body
+        line_count = len(body["starter_code"].splitlines())
+        assert 12 <= line_count <= 16
+        assert len(body["spot_options_json"]) == 3
+
+        att = client.post("/v1/attempts", json={"task_id": task_id}, headers=headers).json()
+        miss = client.post(
+            f"/v1/attempts/{att['id']}/spot",
+            json={"selected_line": 1, "selected_option_id": bad_opt},
+            headers=headers,
+        )
+        assert miss.status_code == 200
+        assert miss.json()["correct"] is False
+        assert "spot_bug_line" not in miss.text
+
+        hit = client.post(
+            f"/v1/attempts/{att['id']}/spot",
+            json={"selected_line": bug_line, "selected_option_id": good_opt},
+            headers=headers,
+        )
+        assert hit.status_code == 200
+        assert hit.json()["correct"] is True
+        assert hit.json()["attempt"]["status"] == "passed"
 
 
 # ---------------------------------------------------------------------------
