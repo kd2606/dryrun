@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -10,7 +11,7 @@ from app.core.errors import (
     ConflictError,
     NotFoundError,
 )
-from app.core.security import AuthenticatedUser, get_current_user
+from app.core.security import AuthenticatedUser, enforce_endpoint_rate_limit, get_current_user
 from app.repositories.task_store import TaskStore
 from app.schemas.attempts import (
     AttemptCreate,
@@ -28,6 +29,19 @@ from app.services.ai_evaluator import AiEvaluator
 from app.services.runner import compute_unified_diff, run_node_tests
 
 router = APIRouter(prefix="/v1/attempts", tags=["attempts"])
+
+_limit_submit = enforce_endpoint_rate_limit("submit_rate_limiter", "submit")
+_limit_ai = enforce_endpoint_rate_limit("ai_rate_limiter", "ai")
+
+
+def _get_runner_semaphore(request: Request) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    semaphores = request.app.state.runner_semaphores
+    sem = semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(request.app.state.settings.runner_max_concurrency)
+        semaphores[loop] = sem
+    return sem
 
 
 @router.get("", response_model=AttemptListResponse)
@@ -66,11 +80,12 @@ def create_attempt(
 
 
 @router.post("/{attempt_id}/submit", response_model=AttemptSubmitResponse)
-def submit_workbench_attempt(
+async def submit_workbench_attempt(
     attempt_id: UUID,
     payload: AttemptSubmit,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
+    _rate_limit: None = Depends(_limit_submit),
 ) -> AttemptSubmitResponse:
     store: TaskStore = request.app.state.task_store
     attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
@@ -87,10 +102,13 @@ def submit_workbench_attempt(
             code="INVALID_TASK_MODE",
         )
 
-    test_result = run_node_tests(
-        code_submitted=payload.code_submitted,
-        test_code=task.test_code,
-    )
+    semaphore = _get_runner_semaphore(request)
+    async with semaphore:
+        test_result = await asyncio.to_thread(
+            run_node_tests,
+            code_submitted=payload.code_submitted,
+            test_code=task.test_code,
+        )
     code_diff = compute_unified_diff(task.starter_code, payload.code_submitted)
 
     persisted_output = test_result.model_dump(mode="json")
@@ -122,6 +140,7 @@ def explain_attempt(
     payload: ExplainRequest,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
+    _rate_limit: None = Depends(_limit_ai),
 ) -> ExplainResponse:
     store: TaskStore = request.app.state.task_store
     ai_evaluator: AiEvaluator = request.app.state.ai_evaluator
@@ -176,6 +195,7 @@ def submit_spot_attempt(
     payload: SpotAttemptSubmit,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
+    _rate_limit: None = Depends(_limit_submit),
 ) -> SpotEvaluationResponse:
     store: TaskStore = request.app.state.task_store
     attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
@@ -254,6 +274,7 @@ def request_hint(
     payload: HintRequest,
     request: Request,
     current_user: AuthenticatedUser = Depends(get_current_user),
+    _rate_limit: None = Depends(_limit_ai),
 ) -> HintResponse:
     store: TaskStore = request.app.state.task_store
     ai_evaluator: AiEvaluator = request.app.state.ai_evaluator

@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,9 @@ from app.schemas.attempts import TestCaseResult, TestRunResult
 
 DEFAULT_TIMEOUT_SECONDS = 5.0
 MAX_OUTPUT_BYTES = 16 * 1024
-_MAX_REPORTER_STDOUT_BYTES = 64 * 1024
+MAX_STDOUT_BYTES = 32 * 1024
 _TRUNCATION_MARKER = "\n...[output truncated at 16 KB]"
+_STDOUT_TRUNCATION_MARKER = "\n...[stdout truncated at 32 KB]"
 _MAX_MESSAGE_LENGTH = 2_000
 
 
@@ -38,6 +40,7 @@ def _build_minimal_env(node_executable: str, tmp_dir: str) -> dict[str, str]:
     """Construct a strict allowlisted env dictionary with zero backend secrets."""
     node_dir = os.path.dirname(node_executable)
     env: dict[str, str] = {
+        "NODE_ENV": "test",
         "TEMP": tmp_dir,
         "TMP": tmp_dir,
     }
@@ -56,6 +59,37 @@ def _build_minimal_env(node_executable: str, tmp_dir: str) -> dict[str, str]:
         env["TMPDIR"] = tmp_dir
         env["PATH"] = node_dir
     return env
+
+
+@lru_cache(maxsize=4)
+def _detect_node_sandbox_flags(node_executable: str) -> tuple[str, tuple[str, ...]]:
+    """Detect stable vs experimental permission and test-isolation flags once per binary."""
+    env = {"PATH": os.path.dirname(node_executable), "NODE_ENV": "test"}
+    if os.name == "nt":
+        system_root = os.environ.get("SYSTEMROOT") or os.environ.get("SystemRoot")
+        if system_root:
+            env["SystemRoot"] = system_root
+            env["SYSTEMROOT"] = system_root
+    try:
+        completed = subprocess.run(
+            [node_executable, "--help"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        help_text = f"{completed.stdout}\n{completed.stderr}"
+    except (OSError, subprocess.SubprocessError):
+        help_text = ""
+
+    if "--permission" in help_text:
+        permission_flag = "--permission"
+    else:
+        permission_flag = "--experimental-permission"
+
+    isolation_args = ("--test-isolation=none",) if "--test-isolation" in help_text else ()
+    return permission_flag, isolation_args
 
 
 def _drain_stream_capped(stream: Any, target: dict[str, Any], key: str, limit: int) -> None:
@@ -229,15 +263,17 @@ def run_node_tests(
     if not node_executable:
         raise RuntimeError("Node.js runtime executable ('node') was not found on PATH.")
 
-    nonce = secrets.token_hex(8)
+    nonce = secrets.token_hex(16)
     start_marker = f"__DRYRUN_REPORT_{nonce}__:"
     end_marker = f":__END_{nonce}__"
 
     start_ns = time.perf_counter_ns()
     with tempfile.TemporaryDirectory(prefix="dryrun_exec_") as tmp_dir:
-        tmp_path = Path(tmp_dir)
+        tmp_path = Path(tmp_dir).resolve()
+        resolved_tmp_dir = str(tmp_path)
         solution_path = tmp_path / "solution.js"
-        test_path = tmp_path / "task.test.js"
+        test_filename = "task.test.js"
+        test_path = tmp_path / test_filename
         reporter_path = tmp_path / f"_dryrun_reporter_{nonce}.mjs"
 
         solution_path.write_text(code_submitted, encoding="utf-8")
@@ -247,17 +283,23 @@ def run_node_tests(
             encoding="utf-8",
         )
 
-        minimal_env = _build_minimal_env(node_executable, tmp_dir)
+        minimal_env = _build_minimal_env(node_executable, resolved_tmp_dir)
+        permission_flag, isolation_args = _detect_node_sandbox_flags(node_executable)
         cmd = [
             node_executable,
+            permission_flag,
+            f"--allow-fs-read={resolved_tmp_dir}",
+            "--max-old-space-size=192",
+            "--disallow-code-generation-from-strings",
             "--test",
             "--test-concurrency=1",
+            *isolation_args,
             f"--test-reporter={reporter_path.as_uri()}",
-            str(test_path),
+            test_filename,
         ]
 
         popen_kwargs: dict[str, Any] = {
-            "cwd": tmp_dir,
+            "cwd": resolved_tmp_dir,
             "env": minimal_env,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
@@ -275,7 +317,7 @@ def run_node_tests(
         }
         stdout_thread = threading.Thread(
             target=_drain_stream_capped,
-            args=(proc.stdout, buffers, "stdout", _MAX_REPORTER_STDOUT_BYTES),
+            args=(proc.stdout, buffers, "stdout", MAX_STDOUT_BYTES),
             daemon=True,
         )
         stderr_thread = threading.Thread(
@@ -302,7 +344,7 @@ def run_node_tests(
         raw_stdout, stdout_truncated = buffers["stdout"]
         stdout_text = raw_stdout.decode("utf-8", errors="replace")
         if stdout_truncated:
-            stdout_text += _TRUNCATION_MARKER
+            stdout_text += _STDOUT_TRUNCATION_MARKER
         stderr_text = _decode_capped(*buffers["stderr"]).strip()
 
         if timed_out:

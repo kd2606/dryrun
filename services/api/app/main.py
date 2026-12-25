@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -39,6 +41,8 @@ def create_app(
     task_store: TaskStore | None = None,
     jwt_verifier: JwtVerifier | None = None,
     rate_limiter: BoundedRateLimiter | None = None,
+    submit_rate_limiter: BoundedRateLimiter | None = None,
+    ai_rate_limiter: BoundedRateLimiter | None = None,
     ai_evaluator: AiEvaluator | None = None,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else get_settings()
@@ -52,6 +56,24 @@ def create_app(
         else BoundedRateLimiter(
             max_requests=resolved_settings.rate_limit_requests,
             window_seconds=resolved_settings.rate_limit_window_seconds,
+            max_clients=resolved_settings.rate_limit_max_clients,
+        )
+    )
+    resolved_submit_limiter = (
+        submit_rate_limiter
+        if submit_rate_limiter is not None
+        else BoundedRateLimiter(
+            max_requests=resolved_settings.rate_limit_submit_requests,
+            window_seconds=resolved_settings.rate_limit_submit_window_seconds,
+            max_clients=resolved_settings.rate_limit_max_clients,
+        )
+    )
+    resolved_ai_limiter = (
+        ai_rate_limiter
+        if ai_rate_limiter is not None
+        else BoundedRateLimiter(
+            max_requests=resolved_settings.rate_limit_ai_requests,
+            window_seconds=resolved_settings.rate_limit_ai_window_seconds,
             max_clients=resolved_settings.rate_limit_max_clients,
         )
     )
@@ -79,7 +101,10 @@ def create_app(
     app.state.task_store = resolved_store
     app.state.jwt_verifier = resolved_verifier
     app.state.rate_limiter = resolved_limiter
+    app.state.submit_rate_limiter = resolved_submit_limiter
+    app.state.ai_rate_limiter = resolved_ai_limiter
     app.state.ai_evaluator = resolved_ai_evaluator
+    app.state.runner_semaphores = WeakKeyDictionary()  # type: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]
 
     register_exception_handlers(app)
 

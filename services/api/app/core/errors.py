@@ -32,12 +32,14 @@ class AppError(Exception):
         code: str,
         message: str,
         details: Any | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.details = details
+        self.headers = headers
 
 
 class BadRequestError(AppError):
@@ -63,6 +65,16 @@ class NotFoundError(AppError):
 class ConflictError(AppError):
     def __init__(self, message: str, code: str = "CONFLICT", details: Any | None = None) -> None:
         super().__init__(409, code, message, details)
+
+
+class RateLimitError(AppError):
+    def __init__(
+        self,
+        message: str = "Too many requests. Please slow down and try again shortly.",
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(429, "RATE_LIMITED", message, headers=headers)
 
 
 class ExternalServiceError(AppError):
@@ -94,13 +106,17 @@ def build_error_response(
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-        headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
+        headers: dict[str, str] = {}
+        if exc.headers:
+            headers.update(exc.headers)
+        if exc.status_code == 401:
+            headers.setdefault("WWW-Authenticate", "Bearer")
         return build_error_response(
             exc.status_code,
             exc.code,
             exc.message,
             details=exc.details,
-            headers=headers,
+            headers=headers or None,
         )
 
     @app.exception_handler(StarletteHTTPException)

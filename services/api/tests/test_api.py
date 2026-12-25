@@ -96,6 +96,7 @@ def test_settings(test_secret: str) -> Settings:
         rate_limit_requests=60,
         rate_limit_window_seconds=60,
         rate_limit_max_clients=100,
+        rate_limit_ai_requests=20,
     )
 
 

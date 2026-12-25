@@ -45,8 +45,13 @@ class Settings(BaseSettings):
     rate_limit_requests: int = Field(default=60, ge=1, le=100_000)
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=86_400)
     rate_limit_max_clients: int = Field(default=10_000, ge=1, le=1_000_000)
+    rate_limit_submit_requests: int = Field(default=12, ge=1, le=10_000)
+    rate_limit_submit_window_seconds: int = Field(default=60, ge=1, le=86_400)
+    rate_limit_ai_requests: int = Field(default=8, ge=1, le=10_000)
+    rate_limit_ai_window_seconds: int = Field(default=60, ge=1, le=86_400)
     trusted_proxy_count: int = Field(default=0, ge=0, le=10)
 
+    runner_max_concurrency: int = Field(default=3, ge=1, le=32)
     supabase_http_timeout_seconds: float = Field(default=10.0, gt=0.0, le=60.0)
 
     # Optional Gemini configuration (falls back deterministically when omitted)

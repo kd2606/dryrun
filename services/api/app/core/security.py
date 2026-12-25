@@ -19,7 +19,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from app.core.config import Settings
-from app.core.errors import UnauthorizedError, build_error_response
+from app.core.errors import RateLimitError, UnauthorizedError, build_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -271,12 +271,44 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return response
 
 
+def enforce_endpoint_rate_limit(limiter_attr: str, scope: str) -> Callable[..., None]:
+    """Enforce stricter per-user and per-IP limits on expensive endpoints."""
+
+    def _dependency(
+        request: Request,
+        current_user: AuthenticatedUser = Depends(get_current_user),
+    ) -> None:
+        limiter: BoundedRateLimiter = getattr(request.app.state, limiter_attr)
+        trusted_proxies: int = request.app.state.settings.trusted_proxy_count
+        client_ip = extract_client_ip(request, trusted_proxies)
+
+        user_allowed, _, user_retry_after = limiter.check(f"{scope}:user:{current_user.id}")
+        ip_allowed, _, ip_retry_after = limiter.check(f"{scope}:ip:{client_ip}")
+
+        if not user_allowed or not ip_allowed:
+            retry_after = max(user_retry_after, ip_retry_after, 1)
+            raise RateLimitError(
+                "Too many requests for this action. Please slow down and try again shortly.",
+                headers={
+                    "Retry-After": str(retry_after),
+                    "X-RateLimit-Limit": str(limiter.max_requests),
+                    "X-RateLimit-Remaining": "0",
+                },
+            )
+
+    return _dependency
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[..., Any]) -> Response:
         response: Response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Cache-Control", "no-store")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        path = request.url.path
+        if path.startswith("/v1/attempts") or path.startswith("/v1/proofs"):
+            response.headers["Cache-Control"] = "no-store"
+        else:
+            response.headers.setdefault("Cache-Control", "no-store")
         return response

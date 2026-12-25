@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 MAX_CODE_SUBMITTED_LENGTH = 20_000
+MAX_CODE_SUBMITTED_BYTES = 32_768
 MAX_EXPLANATION_LENGTH = 2_000
 MAX_OPTION_ID_LENGTH = 80
 MAX_LINE_NUMBER = 10_000

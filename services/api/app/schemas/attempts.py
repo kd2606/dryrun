@@ -4,9 +4,10 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.common import (
+    MAX_CODE_SUBMITTED_BYTES,
     MAX_CODE_SUBMITTED_LENGTH,
     MAX_EXPLANATION_LENGTH,
     MAX_LINE_NUMBER,
@@ -51,6 +52,15 @@ class AttemptCreate(StrictModel):
 class AttemptSubmit(StrictModel):
     code_submitted: str = Field(min_length=1, max_length=MAX_CODE_SUBMITTED_LENGTH)
     explanation_text: str | None = Field(default=None, max_length=MAX_EXPLANATION_LENGTH)
+
+    @field_validator("code_submitted")
+    @classmethod
+    def validate_code_utf8_bytes(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > MAX_CODE_SUBMITTED_BYTES:
+            raise ValueError(
+                f"code_submitted must not exceed {MAX_CODE_SUBMITTED_BYTES} UTF-8 bytes."
+            )
+        return value
 
 
 class ExplainRequest(StrictModel):
