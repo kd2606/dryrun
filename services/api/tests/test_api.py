@@ -32,6 +32,12 @@ PRIVATE_SENTINELS = (
     "PRIVATE_SENTINEL_TEST_CODE_SPOT",
     "PRIVATE_SENTINEL_TEST_CODE_ASYNC",
     "PRIVATE_SENTINEL_TEST_CODE_IDOR",
+    "PRIVATE_SENTINEL_TEST_CODE_REV_REPORT",
+    "PRIVATE_SENTINEL_TEST_CODE_PAYOUT",
+    "PRIVATE_SENTINEL_TEST_CODE_CANCEL_ORDER",
+    "PRIVATE_SENTINEL_TEST_CODE_VOID_INVOICE",
+    "PRIVATE_SENTINEL_TEST_CODE_RACE",
+    "PRIVATE_SENTINEL_TEST_CODE_NULL_SQL",
 )
 SPOT_TASK_ID = "11111111-1111-4111-8111-111111111103"
 WORKBENCH_TASK_ID = "11111111-1111-4111-8111-111111111101"
@@ -123,18 +129,20 @@ def test_list_tasks_and_filters_never_leak_answer_keys(client: TestClient) -> No
     response = client.get("/v1/tasks")
     assert response.status_code == 200
     body = response.json()
-    assert len(body["tasks"]) == 5
+    assert len(body["tasks"]) == 11
     _assert_no_private_task_keys(body)
     _assert_no_test_code_sentinels(response.text)
 
     spot_resp = client.get("/v1/tasks", params={"mode": "spot-the-bug", "stack": "node-sql"})
     assert spot_resp.status_code == 200
     spot_tasks = spot_resp.json()["tasks"]
-    assert len(spot_tasks) == 3
+    assert len(spot_tasks) == 5
     spot_by_slug = {task["slug"]: task for task in spot_tasks}
     assert "spot-sql-join-inflation" in spot_by_slug
     assert "spot-async-missing-await" in spot_by_slug
     assert "spot-sql-unscoped-update" in spot_by_slug
+    assert "spot-race-check-then-act" in spot_by_slug
+    assert "spot-null-sql-comparison" in spot_by_slug
     assert len(spot_by_slug["spot-sql-join-inflation"]["starter_code"].splitlines()) == 14
     assert "INNER JOIN order_items" in spot_by_slug["spot-sql-join-inflation"]["starter_code"].splitlines()[7]
     _assert_no_private_task_keys(spot_tasks)
@@ -143,9 +151,19 @@ def test_list_tasks_and_filters_never_leak_answer_keys(client: TestClient) -> No
     wb_resp = client.get("/v1/tasks", params={"mode": "workbench"})
     assert wb_resp.status_code == 200
     wb_by_slug = {task["slug"]: task for task in wb_resp.json()["tasks"]}
-    assert len(wb_by_slug) == 2
+    assert len(wb_by_slug) == 6
     assert wb_by_slug["retry-duplicate-registration"]["variant_of_task_id"] is None
     assert wb_by_slug["retry-duplicate-payment-webhook"]["variant_of_task_id"] == WORKBENCH_TASK_ID
+    assert wb_by_slug["sql-join-revenue-inflation"]["variant_of_task_id"] is None
+    assert (
+        wb_by_slug["sql-join-payout-overcount"]["variant_of_task_id"]
+        == "11111111-1111-4111-8111-111111111106"
+    )
+    assert wb_by_slug["auth-idor-order-cancel"]["variant_of_task_id"] is None
+    assert (
+        wb_by_slug["auth-idor-invoice-void"]["variant_of_task_id"]
+        == "11111111-1111-4111-8111-111111111108"
+    )
 
 
 def test_get_task_by_slug_never_leaks_and_handles_missing(client: TestClient) -> None:
@@ -498,6 +516,36 @@ def test_settings_fail_fast_outside_test_env() -> None:
             supabase_jwt_secret="jwt-secret",
             allowed_origins="*",
         )
+
+
+def test_settings_jwks_url_auto_defaults_and_preserves_explicit_override() -> None:
+    auto = Settings(
+        _env_file=None,
+        app_env="production",
+        supabase_url="https://example.supabase.co/",
+        supabase_service_role_key="service-role-key",
+        supabase_jwks_url="",
+        allowed_origins="https://dryrun.app",
+    )
+    assert auto.supabase_jwks_url == "https://example.supabase.co/auth/v1/.well-known/jwks.json"
+    assert auto.supabase_jwt_issuer == "https://example.supabase.co/auth/v1"
+
+    explicit = Settings(
+        _env_file=None,
+        app_env="staging",
+        supabase_url="https://example.supabase.co",
+        supabase_service_role_key="service-role-key",
+        supabase_jwks_url="https://jwks.example.com/keys.json/",
+        allowed_origins="https://staging.dryrun.app",
+    )
+    assert explicit.supabase_jwks_url == "https://jwks.example.com/keys.json"
+
+    test_only = Settings(
+        _env_file=None,
+        app_env="test",
+        supabase_jwt_secret="test-secret",
+    )
+    assert test_only.supabase_jwks_url is None
 
 
 def test_rate_limiter_bounded_lru_and_429(test_settings: Settings) -> None:

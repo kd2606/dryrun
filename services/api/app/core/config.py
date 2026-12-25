@@ -90,6 +90,15 @@ class Settings(BaseSettings):
         if self.supabase_service_role_key is not None and not has_service_key:
             self.supabase_service_role_key = None
 
+        if self.supabase_url is not None:
+            self.supabase_url = _validate_http_url(
+                self.supabase_url, "SUPABASE_URL", require_https=require_https
+            )
+            if self.supabase_jwt_issuer is None:
+                self.supabase_jwt_issuer = f"{self.supabase_url}/auth/v1"
+            if self.supabase_jwks_url is None:
+                self.supabase_jwks_url = f"{self.supabase_url}/auth/v1/.well-known/jwks.json"
+
         if self.app_env != "test":
             missing: list[str] = []
             if self.supabase_url is None:
@@ -105,13 +114,6 @@ class Settings(BaseSettings):
                     f"Missing required environment variable(s) for APP_ENV={self.app_env}: "
                     + ", ".join(missing)
                 )
-
-        if self.supabase_url is not None:
-            self.supabase_url = _validate_http_url(
-                self.supabase_url, "SUPABASE_URL", require_https=require_https
-            )
-            if self.supabase_jwt_issuer is None:
-                self.supabase_jwt_issuer = f"{self.supabase_url}/auth/v1"
 
         if self.supabase_jwks_url is not None:
             self.supabase_jwks_url = _validate_http_url(

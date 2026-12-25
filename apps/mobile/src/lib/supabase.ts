@@ -157,6 +157,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   cachedClient = createClient(config.url, config.anonKey, {
     auth: {
       storage: chunkedSecureStoreAdapter,
+      flowType: "pkce",
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,

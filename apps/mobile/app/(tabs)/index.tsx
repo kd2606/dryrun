@@ -18,9 +18,6 @@ import { createMobileApiClient } from "@/lib/api";
 import { getOptionalApiUrl } from "@/lib/env";
 import { COLORS, MONO_FONT } from "@/theme";
 
-const BASELINE_SLUG = "retry-duplicate-registration";
-const VARIANT_SLUG = "retry-duplicate-payment-webhook";
-
 export default function DrillsScreen() {
   const router = useRouter();
   const { user } = useAuth();
@@ -108,15 +105,24 @@ export default function DrillsScreen() {
   const passedTaskIds = new Set(
     attempts.filter((a) => a.tests_passed).map((a) => a.task_id)
   );
-  const baselineTask = workbenchTasks.find((t) => t.slug === BASELINE_SLUG);
-  const variantTask = workbenchTasks.find((t) => t.slug === VARIANT_SLUG);
-  const showTransferRecheck = Boolean(
-    user &&
-      baselineTask &&
-      variantTask &&
-      passedTaskIds.has(baselineTask.id) &&
-      !passedTaskIds.has(variantTask.id)
-  );
+  const workbenchById = new Map(workbenchTasks.map((t) => [t.id, t]));
+  const pendingRechecks = user
+    ? workbenchTasks
+        .filter((variant) => {
+          if (!variant.variant_of_task_id) return false;
+          const baseline = workbenchById.get(variant.variant_of_task_id);
+          return Boolean(
+            baseline &&
+              passedTaskIds.has(baseline.id) &&
+              !passedTaskIds.has(variant.id)
+          );
+        })
+        .map((variant) => ({
+          baseline: workbenchById.get(variant.variant_of_task_id as string) as TaskPublic,
+          variant,
+        }))
+    : [];
+  const nextRecheck = pendingRechecks[0] ?? null;
 
   return (
     <SafeAreaView style={styles.safe} edges={["left", "right"]}>
@@ -147,16 +153,22 @@ export default function DrillsScreen() {
           />
         ) : null}
 
-        {showTransferRecheck && variantTask ? (
+        {nextRecheck ? (
           <View style={styles.recheckBanner}>
             <View style={styles.recheckHeader}>
               <Ionicons name="git-compare-outline" size={16} color={COLORS.amber} />
               <Text style={styles.recheckTitle}>Unseen Transfer Recheck</Text>
+              {pendingRechecks.length > 1 ? (
+                <Text style={styles.recheckCount}>
+                  +{pendingRechecks.length - 1} more queued
+                </Text>
+              ) : null}
             </View>
             <Text style={styles.recheckBody}>
-              You passed the baseline idempotency task. Open{" "}
-              <Text style={styles.recheckHighlight}>{variantTask.title}</Text> on desktop web to
-              verify transfer and unlock your proof card.
+              You passed <Text style={styles.recheckHighlight}>{nextRecheck.baseline.title}</Text>{" "}
+              ({nextRecheck.variant.concept_tag}). Open{" "}
+              <Text style={styles.recheckHighlight}>{nextRecheck.variant.title}</Text> on desktop
+              web to verify transfer and unlock your proof card.
             </Text>
           </View>
         ) : null}
@@ -267,6 +279,12 @@ const styles = StyleSheet.create({
     color: COLORS.amberText,
     fontSize: 13,
     fontWeight: "700",
+    flex: 1,
+  },
+  recheckCount: {
+    color: COLORS.amber,
+    fontFamily: MONO_FONT,
+    fontSize: 11,
   },
   recheckBody: {
     color: "#FEF3C7",

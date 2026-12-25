@@ -355,6 +355,699 @@ test('invalid amount_paise values throw 400', () => {
 });"""
 
 
+TASK_6_STARTER_CODE = """/**
+ * Schema initialized before tests:
+ *   CREATE TABLE orders (
+ *     id INTEGER PRIMARY KEY,
+ *     customer_id TEXT NOT NULL,
+ *     order_total_paise INTEGER NOT NULL
+ *   );
+ *   CREATE TABLE order_items (
+ *     id INTEGER PRIMARY KEY,
+ *     order_id INTEGER NOT NULL REFERENCES orders(id),
+ *     quantity INTEGER NOT NULL
+ *   );
+ *   CREATE TABLE payments (
+ *     id INTEGER PRIMARY KEY,
+ *     order_id INTEGER NOT NULL REFERENCES orders(id),
+ *     amount_paise INTEGER NOT NULL
+ *   );
+ */
+
+function getOrderRevenueReport(db, customerId) {
+  if (typeof customerId !== 'string' || !customerId.trim()) {
+    const err = new Error('customerId is required');
+    err.status = 400;
+    throw err;
+  }
+
+  // BUG: joining orders directly to both 1:N tables multiplies rows (items x payments)
+  // and INNER JOIN drops unpaid or zero-item orders.
+  const row = db
+    .prepare(`
+      SELECT
+        o.customer_id AS customer_id,
+        COUNT(DISTINCT o.id) AS order_count,
+        SUM(oi.quantity) AS item_units,
+        SUM(o.order_total_paise) AS gross_order_paise,
+        SUM(p.amount_paise) AS paid_paise
+      FROM orders o
+      INNER JOIN order_items oi ON oi.order_id = o.id
+      INNER JOIN payments p ON p.order_id = o.id
+      WHERE o.customer_id = ?
+      GROUP BY o.customer_id
+    `)
+    .get(customerId);
+
+  if (!row) {
+    return {
+      customer_id: customerId,
+      order_count: 0,
+      item_units: 0,
+      gross_order_paise: 0,
+      paid_paise: 0,
+      balance_due_paise: 0,
+    };
+  }
+
+  return {
+    customer_id: row.customer_id,
+    order_count: row.order_count,
+    item_units: row.item_units,
+    gross_order_paise: row.gross_order_paise,
+    paid_paise: row.paid_paise,
+    balance_due_paise: row.gross_order_paise - row.paid_paise,
+  };
+}
+
+module.exports = { getOrderRevenueReport };"""
+
+TASK_6_TEST_CODE = """// PRIVATE_SENTINEL_TEST_CODE_REV_REPORT
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { getOrderRevenueReport } = require('./solution');
+
+function createDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE orders (
+      id INTEGER PRIMARY KEY,
+      customer_id TEXT NOT NULL,
+      order_total_paise INTEGER NOT NULL
+    );
+    CREATE TABLE order_items (
+      id INTEGER PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      quantity INTEGER NOT NULL
+    );
+    CREATE TABLE payments (
+      id INTEGER PRIMARY KEY,
+      order_id INTEGER NOT NULL REFERENCES orders(id),
+      amount_paise INTEGER NOT NULL
+    );
+  `);
+  return db;
+}
+
+test('multi-item multi-payment order avoids Cartesian fan-out', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO orders VALUES (1, 'cust-1', 10000);
+      INSERT INTO order_items VALUES (10, 1, 2), (11, 1, 1), (12, 1, 1);
+      INSERT INTO payments VALUES (100, 1, 6000), (101, 1, 4000);
+    `);
+    const report = getOrderRevenueReport(db, 'cust-1');
+    assert.deepEqual(report, {
+      customer_id: 'cust-1',
+      order_count: 1,
+      item_units: 4,
+      gross_order_paise: 10000,
+      paid_paise: 10000,
+      balance_due_paise: 0,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('unpaid orders are included with paid_paise = 0', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO orders VALUES (1, 'cust-2', 7500);
+      INSERT INTO order_items VALUES (10, 1, 3);
+    `);
+    const report = getOrderRevenueReport(db, 'cust-2');
+    assert.deepEqual(report, {
+      customer_id: 'cust-2',
+      order_count: 1,
+      item_units: 3,
+      gross_order_paise: 7500,
+      paid_paise: 0,
+      balance_due_paise: 7500,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('orders with zero items and partial payment are retained', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO orders VALUES (1, 'cust-3', 5000);
+      INSERT INTO payments VALUES (100, 1, 1500);
+    `);
+    const report = getOrderRevenueReport(db, 'cust-3');
+    assert.deepEqual(report, {
+      customer_id: 'cust-3',
+      order_count: 1,
+      item_units: 0,
+      gross_order_paise: 5000,
+      paid_paise: 1500,
+      balance_due_paise: 3500,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('aggregates mixed orders across a customer accurately and ignores other customers', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO orders VALUES (1, 'cust-mix', 10000), (2, 'cust-mix', 4000), (3, 'cust-mix', 2500), (4, 'other', 99000);
+      INSERT INTO order_items VALUES (10, 1, 2), (11, 1, 1), (12, 2, 5), (13, 4, 9);
+      INSERT INTO payments VALUES (100, 1, 3000), (101, 1, 4000), (102, 3, 2500), (103, 4, 99000);
+    `);
+    const report = getOrderRevenueReport(db, 'cust-mix');
+    assert.deepEqual(report, {
+      customer_id: 'cust-mix',
+      order_count: 3,
+      item_units: 8,
+      gross_order_paise: 16500,
+      paid_paise: 9500,
+      balance_due_paise: 7000,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('customer with no orders returns zeroes and blank customerId throws 400', () => {
+  const db = createDb();
+  try {
+    assert.deepEqual(getOrderRevenueReport(db, 'cust-none'), {
+      customer_id: 'cust-none',
+      order_count: 0,
+      item_units: 0,
+      gross_order_paise: 0,
+      paid_paise: 0,
+      balance_due_paise: 0,
+    });
+    assert.throws(
+      () => getOrderRevenueReport(db, '   '),
+      (err) => err && err.status === 400
+    );
+  } finally {
+    db.close();
+  }
+});"""
+
+TASK_7_STARTER_CODE = """/**
+ * Schema initialized before tests:
+ *   CREATE TABLE courses (
+ *     id INTEGER PRIMARY KEY,
+ *     instructor_id TEXT NOT NULL,
+ *     list_price_paise INTEGER NOT NULL
+ *   );
+ *   CREATE TABLE enrollments (
+ *     id INTEGER PRIMARY KEY,
+ *     course_id INTEGER NOT NULL REFERENCES courses(id),
+ *     fee_paise INTEGER NOT NULL
+ *   );
+ *   CREATE TABLE refunds (
+ *     id INTEGER PRIMARY KEY,
+ *     course_id INTEGER NOT NULL REFERENCES courses(id),
+ *     amount_paise INTEGER NOT NULL
+ *   );
+ */
+
+function getInstructorPayoutSummary(db, instructorId) {
+  if (typeof instructorId !== 'string' || !instructorId.trim()) {
+    const err = new Error('instructorId is required');
+    err.status = 400;
+    throw err;
+  }
+
+  // BUG: direct joins across enrollments and refunds cause Cartesian overcounting
+  // and drop courses missing either enrollments or refunds.
+  const row = db
+    .prepare(`
+      SELECT
+        c.instructor_id AS instructor_id,
+        COUNT(DISTINCT c.id) AS course_count,
+        COUNT(e.id) AS enrollment_count,
+        SUM(e.fee_paise) AS gross_fee_paise,
+        SUM(r.amount_paise) AS refund_paise
+      FROM courses c
+      INNER JOIN enrollments e ON e.course_id = c.id
+      INNER JOIN refunds r ON r.course_id = c.id
+      WHERE c.instructor_id = ?
+      GROUP BY c.instructor_id
+    `)
+    .get(instructorId);
+
+  if (!row) {
+    return {
+      instructor_id: instructorId,
+      course_count: 0,
+      enrollment_count: 0,
+      gross_fee_paise: 0,
+      refund_paise: 0,
+      net_payout_paise: 0,
+    };
+  }
+
+  return {
+    instructor_id: row.instructor_id,
+    course_count: row.course_count,
+    enrollment_count: row.enrollment_count,
+    gross_fee_paise: row.gross_fee_paise,
+    refund_paise: row.refund_paise,
+    net_payout_paise: row.gross_fee_paise - row.refund_paise,
+  };
+}
+
+module.exports = { getInstructorPayoutSummary };"""
+
+TASK_7_TEST_CODE = """// PRIVATE_SENTINEL_TEST_CODE_PAYOUT
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { getInstructorPayoutSummary } = require('./solution');
+
+function createDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE courses (
+      id INTEGER PRIMARY KEY,
+      instructor_id TEXT NOT NULL,
+      list_price_paise INTEGER NOT NULL
+    );
+    CREATE TABLE enrollments (
+      id INTEGER PRIMARY KEY,
+      course_id INTEGER NOT NULL REFERENCES courses(id),
+      fee_paise INTEGER NOT NULL
+    );
+    CREATE TABLE refunds (
+      id INTEGER PRIMARY KEY,
+      course_id INTEGER NOT NULL REFERENCES courses(id),
+      amount_paise INTEGER NOT NULL
+    );
+  `);
+  return db;
+}
+
+test('course with multiple enrollments and refunds avoids fan-out inflation', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO courses VALUES (1, 'inst-1', 5000);
+      INSERT INTO enrollments VALUES (10, 1, 5000), (11, 1, 4500), (12, 1, 5000);
+      INSERT INTO refunds VALUES (100, 1, 1000), (101, 1, 500);
+    `);
+    assert.deepEqual(getInstructorPayoutSummary(db, 'inst-1'), {
+      instructor_id: 'inst-1',
+      course_count: 1,
+      enrollment_count: 3,
+      gross_fee_paise: 14500,
+      refund_paise: 1500,
+      net_payout_paise: 13000,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('course with enrollments and zero refunds retains full payout', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO courses VALUES (1, 'inst-2', 3000);
+      INSERT INTO enrollments VALUES (10, 1, 3000), (11, 1, 2500);
+    `);
+    assert.deepEqual(getInstructorPayoutSummary(db, 'inst-2'), {
+      instructor_id: 'inst-2',
+      course_count: 1,
+      enrollment_count: 2,
+      gross_fee_paise: 5500,
+      refund_paise: 0,
+      net_payout_paise: 5500,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('published course with zero enrollments and zero refunds still counts', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO courses VALUES (1, 'inst-3', 4000);
+    `);
+    assert.deepEqual(getInstructorPayoutSummary(db, 'inst-3'), {
+      instructor_id: 'inst-3',
+      course_count: 1,
+      enrollment_count: 0,
+      gross_fee_paise: 0,
+      refund_paise: 0,
+      net_payout_paise: 0,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('multi-course instructor aggregates accurately and isolates other instructors', () => {
+  const db = createDb();
+  try {
+    db.exec(`
+      INSERT INTO courses VALUES (1, 'inst-mix', 5000), (2, 'inst-mix', 2000), (3, 'inst-mix', 1000), (4, 'other', 8000);
+      INSERT INTO enrollments VALUES (10, 1, 5000), (11, 1, 5000), (12, 2, 2000), (13, 4, 8000);
+      INSERT INTO refunds VALUES (100, 1, 2000), (101, 4, 1000);
+    `);
+    assert.deepEqual(getInstructorPayoutSummary(db, 'inst-mix'), {
+      instructor_id: 'inst-mix',
+      course_count: 3,
+      enrollment_count: 3,
+      gross_fee_paise: 12000,
+      refund_paise: 2000,
+      net_payout_paise: 10000,
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('instructor with no courses returns zeroes and blank instructorId throws 400', () => {
+  const db = createDb();
+  try {
+    assert.deepEqual(getInstructorPayoutSummary(db, 'inst-none'), {
+      instructor_id: 'inst-none',
+      course_count: 0,
+      enrollment_count: 0,
+      gross_fee_paise: 0,
+      refund_paise: 0,
+      net_payout_paise: 0,
+    });
+    assert.throws(
+      () => getInstructorPayoutSummary(db, ''),
+      (err) => err && err.status === 400
+    );
+  } finally {
+    db.close();
+  }
+});"""
+
+TASK_8_STARTER_CODE = """/**
+ * Schema initialized before tests:
+ *   CREATE TABLE orders (
+ *     id TEXT PRIMARY KEY,
+ *     user_id TEXT NOT NULL,
+ *     status TEXT NOT NULL CHECK (status IN ('pending', 'shipped', 'cancelled')),
+ *     total_paise INTEGER NOT NULL
+ *   );
+ */
+
+function cancelOrder(db, currentUserId, orderId) {
+  if (typeof currentUserId !== 'string' || !currentUserId.trim() || typeof orderId !== 'string' || !orderId.trim()) {
+    const err = new Error('currentUserId and orderId are required');
+    err.status = 400;
+    throw err;
+  }
+
+  // BUG: missing user_id scoping (IDOR) and missing status = 'pending' atomic guard.
+  const info = db
+    .prepare("UPDATE orders SET status = 'cancelled' WHERE id = ?")
+    .run(orderId);
+
+  if (info.changes === 0) {
+    const err = new Error('ORDER_NOT_FOUND');
+    err.status = 404;
+    throw err;
+  }
+
+  const order = db
+    .prepare('SELECT id, user_id, status, total_paise FROM orders WHERE id = ?')
+    .get(orderId);
+
+  return { status: 200, order };
+}
+
+module.exports = { cancelOrder };"""
+
+TASK_8_TEST_CODE = """// PRIVATE_SENTINEL_TEST_CODE_CANCEL_ORDER
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { cancelOrder } = require('./solution');
+
+function createDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE orders (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'shipped', 'cancelled')),
+      total_paise INTEGER NOT NULL
+    );
+    INSERT INTO orders VALUES ('ord-1', 'user-a', 'pending', 5000);
+    INSERT INTO orders VALUES ('ord-2', 'user-a', 'shipped', 8000);
+    INSERT INTO orders VALUES ('ord-3', 'user-a', 'cancelled', 3000);
+    INSERT INTO orders VALUES ('ord-4', 'user-b', 'pending', 9000);
+    INSERT INTO orders VALUES ('ord-5', 'user-b', 'shipped', 12000);
+  `);
+  return db;
+}
+
+test('owner can cancel their own pending order', () => {
+  const db = createDb();
+  try {
+    const res = cancelOrder(db, 'user-a', 'ord-1');
+    assert.equal(res.status, 200);
+    assert.equal(res.order.id, 'ord-1');
+    assert.equal(res.order.user_id, 'user-a');
+    assert.equal(res.order.status, 'cancelled');
+    const row = db.prepare('SELECT status FROM orders WHERE id = ?').get('ord-1');
+    assert.equal(row.status, 'cancelled');
+  } finally {
+    db.close();
+  }
+});
+
+test('cannot cancel another user pending order and returns 404', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => cancelOrder(db, 'user-a', 'ord-4'),
+      (err) => err && err.status === 404
+    );
+    const row = db.prepare('SELECT status FROM orders WHERE id = ?').get('ord-4');
+    assert.equal(row.status, 'pending');
+  } finally {
+    db.close();
+  }
+});
+
+test('cross-tenant attempt on shipped order returns 404 without leaking 409 state', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => cancelOrder(db, 'user-a', 'ord-5'),
+      (err) => err && err.status === 404
+    );
+    const row = db.prepare('SELECT status FROM orders WHERE id = ?').get('ord-5');
+    assert.equal(row.status, 'shipped');
+  } finally {
+    db.close();
+  }
+});
+
+test('owner attempting to cancel shipped or already cancelled order throws 409', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => cancelOrder(db, 'user-a', 'ord-2'),
+      (err) => err && err.status === 409
+    );
+    assert.throws(
+      () => cancelOrder(db, 'user-a', 'ord-3'),
+      (err) => err && err.status === 409
+    );
+    assert.equal(db.prepare('SELECT status FROM orders WHERE id = ?').get('ord-2').status, 'shipped');
+  } finally {
+    db.close();
+  }
+});
+
+test('missing order throws 404 and blank inputs throw 400', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => cancelOrder(db, 'user-a', 'ord-missing'),
+      (err) => err && err.status === 404
+    );
+    assert.throws(
+      () => cancelOrder(db, '', 'ord-1'),
+      (err) => err && err.status === 400
+    );
+    assert.throws(
+      () => cancelOrder(db, 'user-a', '  '),
+      (err) => err && err.status === 400
+    );
+  } finally {
+    db.close();
+  }
+});"""
+
+TASK_9_STARTER_CODE = """/**
+ * Schema initialized before tests:
+ *   CREATE TABLE invoices (
+ *     id TEXT PRIMARY KEY,
+ *     org_id TEXT NOT NULL,
+ *     status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'paid', 'void')),
+ *     amount_paise INTEGER NOT NULL,
+ *     voided_at TEXT
+ *   );
+ */
+
+function voidInvoice(db, orgId, invoiceId) {
+  if (typeof orgId !== 'string' || !orgId.trim() || typeof invoiceId !== 'string' || !invoiceId.trim()) {
+    const err = new Error('orgId and invoiceId are required');
+    err.status = 400;
+    throw err;
+  }
+
+  // BUG: missing org_id tenant scoping (IDOR) and allows voiding already paid invoices.
+  const info = db
+    .prepare("UPDATE invoices SET status = 'void', voided_at = datetime('now') WHERE id = ?")
+    .run(invoiceId);
+
+  if (info.changes === 0) {
+    const err = new Error('INVOICE_NOT_FOUND');
+    err.status = 404;
+    throw err;
+  }
+
+  const invoice = db
+    .prepare('SELECT id, org_id, status, amount_paise, voided_at FROM invoices WHERE id = ?')
+    .get(invoiceId);
+
+  return { status: 200, invoice };
+}
+
+module.exports = { voidInvoice };"""
+
+TASK_9_TEST_CODE = """// PRIVATE_SENTINEL_TEST_CODE_VOID_INVOICE
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+const { voidInvoice } = require('./solution');
+
+function createDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE invoices (
+      id TEXT PRIMARY KEY,
+      org_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'paid', 'void')),
+      amount_paise INTEGER NOT NULL,
+      voided_at TEXT
+    );
+    INSERT INTO invoices VALUES ('inv-1', 'org-a', 'draft', 4000, NULL);
+    INSERT INTO invoices VALUES ('inv-2', 'org-a', 'open', 7000, NULL);
+    INSERT INTO invoices VALUES ('inv-3', 'org-a', 'paid', 9000, NULL);
+    INSERT INTO invoices VALUES ('inv-4', 'org-a', 'void', 2000, '2026-01-01 00:00:00');
+    INSERT INTO invoices VALUES ('inv-5', 'org-b', 'open', 15000, NULL);
+    INSERT INTO invoices VALUES ('inv-6', 'org-b', 'paid', 20000, NULL);
+  `);
+  return db;
+}
+
+test('org can void its own draft and open invoices', () => {
+  const db = createDb();
+  try {
+    const draftRes = voidInvoice(db, 'org-a', 'inv-1');
+    assert.equal(draftRes.status, 200);
+    assert.equal(draftRes.invoice.status, 'void');
+    assert.equal(typeof draftRes.invoice.voided_at, 'string');
+    assert.ok(draftRes.invoice.voided_at.length > 0);
+
+    const openRes = voidInvoice(db, 'org-a', 'inv-2');
+    assert.equal(openRes.status, 200);
+    assert.equal(openRes.invoice.status, 'void');
+    assert.ok(openRes.invoice.voided_at);
+  } finally {
+    db.close();
+  }
+});
+
+test('cross-org void attempt on open invoice returns 404 and preserves state', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => voidInvoice(db, 'org-a', 'inv-5'),
+      (err) => err && err.status === 404
+    );
+    const row = db.prepare('SELECT status, voided_at FROM invoices WHERE id = ?').get('inv-5');
+    assert.equal(row.status, 'open');
+    assert.equal(row.voided_at, null);
+  } finally {
+    db.close();
+  }
+});
+
+test('cross-org attempt on paid invoice returns 404 without leaking 409', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => voidInvoice(db, 'org-a', 'inv-6'),
+      (err) => err && err.status === 404
+    );
+    const row = db.prepare('SELECT status FROM invoices WHERE id = ?').get('inv-6');
+    assert.equal(row.status, 'paid');
+  } finally {
+    db.close();
+  }
+});
+
+test('same-org paid or already void invoice throws 409 and preserves original voided_at', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => voidInvoice(db, 'org-a', 'inv-3'),
+      (err) => err && err.status === 409
+    );
+    assert.throws(
+      () => voidInvoice(db, 'org-a', 'inv-4'),
+      (err) => err && err.status === 409
+    );
+    const paidRow = db.prepare('SELECT status, voided_at FROM invoices WHERE id = ?').get('inv-3');
+    assert.equal(paidRow.status, 'paid');
+    assert.equal(paidRow.voided_at, null);
+    const voidRow = db.prepare('SELECT voided_at FROM invoices WHERE id = ?').get('inv-4');
+    assert.equal(voidRow.voided_at, '2026-01-01 00:00:00');
+  } finally {
+    db.close();
+  }
+});
+
+test('missing invoice throws 404 and blank inputs throw 400', () => {
+  const db = createDb();
+  try {
+    assert.throws(
+      () => voidInvoice(db, 'org-a', 'inv-missing'),
+      (err) => err && err.status === 404
+    );
+    assert.throws(
+      () => voidInvoice(db, '', 'inv-1'),
+      (err) => err && err.status === 400
+    );
+    assert.throws(
+      () => voidInvoice(db, 'org-a', '   '),
+      (err) => err && err.status === 400
+    );
+  } finally {
+    db.close();
+  }
+});"""
+
+
 @dataclass(frozen=True, slots=True)
 class TaskInternal:
     """Internal task record including private grading assertions and hints."""
@@ -663,4 +1356,301 @@ def build_seed_tasks() -> tuple[TaskInternal, ...]:
         created_at=_SEED_CREATED_AT,
     )
 
-    return (task_1, task_2, task_3, task_4, task_5)
+    task_6_id = UUID("11111111-1111-4111-8111-111111111106")
+    task_7_id = UUID("11111111-1111-4111-8111-111111111107")
+    task_8_id = UUID("11111111-1111-4111-8111-111111111108")
+    task_9_id = UUID("11111111-1111-4111-8111-111111111109")
+
+    task_6 = TaskInternal(
+        id=task_6_id,
+        slug="sql-join-revenue-inflation",
+        title="Fix Order Revenue Report Inflation from SQL Join Fan-Out",
+        stack="node-sql",
+        mode="workbench",
+        concept_tag="sql-aggregation",
+        difficulty="medium",
+        scenario_md=(
+            "### Incident Report\n"
+            "Finance dashboards show wildly inflated customer revenue whenever an order has multiple "
+            "`order_items` and multiple partial `payments`. Worse, unpaid orders vanish entirely from "
+            "the report.\n\n"
+            "### Requirements\n"
+            "1. Pre-aggregate `order_items` and `payments` per `order_id` using CTEs or subqueries so "
+            "every order contributes **exactly once** to `order_count` and `gross_order_paise`.\n"
+            "2. Use `LEFT JOIN` and `COALESCE(..., 0)` so unpaid orders and zero-item orders are preserved.\n"
+            "3. Return `{ customer_id, order_count, item_units, gross_order_paise, paid_paise, balance_due_paise }` "
+            "where `balance_due_paise = gross_order_paise - paid_paise`.\n"
+            "4. Return zeroed totals when the customer has no orders.\n"
+            "5. Reject blank or missing `customerId` with `err.status = 400`."
+        ),
+        starter_code=TASK_6_STARTER_CODE,
+        test_code=TASK_6_TEST_CODE,
+        spot_bug_line=None,
+        spot_options_json=None,
+        spot_correct_option_id=None,
+        hints_json=(
+            "Joining orders directly to two separate 1:N tables creates a Cartesian product of (items x payments) rows per order before SUM() runs.",
+            "Aggregate order_items (SUM(quantity) GROUP BY order_id) and payments (SUM(amount_paise) GROUP BY order_id) independently first, then LEFT JOIN both to orders.",
+            "Use two CTEs (item_totals and payment_totals), LEFT JOIN both onto orders o ON order_id = o.id, wrap aggregates in COALESCE(SUM(...), 0), and compute balance_due_paise = gross_order_paise - paid_paise.",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_7 = TaskInternal(
+        id=task_7_id,
+        slug="sql-join-payout-overcount",
+        title="Fix Instructor Payout Overcounting Across Enrollments and Refunds",
+        stack="node-sql",
+        mode="workbench",
+        concept_tag="sql-aggregation",
+        difficulty="hard",
+        scenario_md=(
+            "### Incident Report\n"
+            "Our monthly creator settlement job joins `courses`, `enrollments`, and `refunds` directly. "
+            "Any course with both multiple enrollments and multiple refunds overcounts `gross_fee_paise`, "
+            "`refund_paise`, and `enrollment_count`, while courses with zero refunds are excluded completely.\n\n"
+            "### Requirements\n"
+            "1. Pre-aggregate `enrollments` and `refunds` independently by `course_id` so neither table "
+            "multiplies the other.\n"
+            "2. Preserve courses with zero refunds or zero enrollments using `LEFT JOIN` and `COALESCE(..., 0)`.\n"
+            "3. Return `{ instructor_id, course_count, enrollment_count, gross_fee_paise, refund_paise, net_payout_paise }` "
+            "where `net_payout_paise = gross_fee_paise - refund_paise`.\n"
+            "4. Return zeroed totals when the instructor has no courses.\n"
+            "5. Reject blank or missing `instructorId` with `err.status = 400`."
+        ),
+        starter_code=TASK_7_STARTER_CODE,
+        test_code=TASK_7_TEST_CODE,
+        spot_bug_line=None,
+        spot_options_json=None,
+        spot_correct_option_id=None,
+        hints_json=(
+            "If a course has 3 enrollments and 2 refunds, how many rows does a direct INNER JOIN produce before COUNT and SUM run?",
+            "Compute enrollment_count and gross_fee_paise in one CTE grouped by course_id, and refund_paise in a second CTE grouped by course_id.",
+            "LEFT JOIN both CTEs onto courses c WHERE c.instructor_id = ?, use COUNT(c.id) for course_count and COALESCE(SUM(...), 0) for enrollment_count, gross_fee_paise, and refund_paise.",
+        ),
+        variant_of_task_id=task_6_id,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_8 = TaskInternal(
+        id=task_8_id,
+        slug="auth-idor-order-cancel",
+        title="Close Cross-Tenant IDOR and State Guard in Order Cancellation",
+        stack="node-sql",
+        mode="workbench",
+        concept_tag="authorization",
+        difficulty="medium",
+        scenario_md=(
+            "### Incident Report\n"
+            "A security audit flagged `cancelOrder(db, currentUserId, orderId)`: it updates rows by `id` "
+            "alone without checking ownership, letting any user cancel another customer's order. It also "
+            "overwrites orders that are already `shipped`.\n\n"
+            "### Requirements\n"
+            "1. Validate `currentUserId` and `orderId` are non-empty strings (throw `err.status = 400`).\n"
+            "2. Scope writes strictly with `AND user_id = ?` and atomically require `AND status = 'pending'`.\n"
+            "3. When zero rows update, query by `id = ? AND user_id = ?`: throw `err.status = 404` if missing "
+            "or owned by another user (never leaking another user's order state as `409`).\n"
+            "4. If the order belongs to `currentUserId` and is already `shipped` or `cancelled`, throw `err.status = 409`.\n"
+            "5. On success, return `{ status: 200, order }` with the updated record."
+        ),
+        starter_code=TASK_8_STARTER_CODE,
+        test_code=TASK_8_TEST_CODE,
+        spot_bug_line=None,
+        spot_options_json=None,
+        spot_correct_option_id=None,
+        hints_json=(
+            "Checking ownership only after updating still modifies the victim's row. Both tenant ownership and allowed status belong in the UPDATE WHERE clause.",
+            "Run UPDATE orders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending' and inspect info.changes.",
+            "If info.changes === 0, SELECT status FROM orders WHERE id = ? AND user_id = ?. Throw 404 when no row is returned (hiding cross-user orders) and throw 409 when the owned row exists.",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_9 = TaskInternal(
+        id=task_9_id,
+        slug="auth-idor-invoice-void",
+        title="Enforce Org Isolation and Paid-Invoice Guard on Invoice Voiding",
+        stack="node-sql",
+        mode="workbench",
+        concept_tag="authorization",
+        difficulty="hard",
+        scenario_md=(
+            "### Incident Report\n"
+            "In our multi-tenant billing API, `voidInvoice(db, orgId, invoiceId)` updates invoices solely "
+            "by `invoiceId`. Tenants can void another organization's invoices and even overwrite already "
+            "`paid` invoices.\n\n"
+            "### Requirements\n"
+            "1. Validate `orgId` and `invoiceId` are non-empty strings (throw `err.status = 400`).\n"
+            "2. Atomically enforce both tenant isolation (`AND org_id = ?`) and allowed state transition "
+            "(`AND status IN ('draft', 'open')`) inside the `UPDATE` statement, setting `voided_at = datetime('now')`.\n"
+            "3. When zero rows update, check ownership via `WHERE id = ? AND org_id = ?`: throw `err.status = 404` "
+            "if absent or owned by another org (never leak cross-tenant `paid` state as `409`).\n"
+            "4. If owned by `orgId` and already `paid` or `void`, throw `err.status = 409` without altering `voided_at`.\n"
+            "5. On success, return `{ status: 200, invoice }`."
+        ),
+        starter_code=TASK_9_STARTER_CODE,
+        test_code=TASK_9_TEST_CODE,
+        spot_bug_line=None,
+        spot_options_json=None,
+        spot_correct_option_id=None,
+        hints_json=(
+            "Two rules must hold atomically in SQL: the invoice belongs to orgId, and its current status is still voidable ('draft' or 'open').",
+            "Use UPDATE invoices SET status = 'void', voided_at = datetime('now') WHERE id = ? AND org_id = ? AND status IN ('draft', 'open').",
+            "When info.changes === 0, query SELECT status FROM invoices WHERE id = ? AND org_id = ?. Throw 404 if missing (preventing cross-org existence/state leaks) and 409 if the org owns a paid or already void invoice.",
+        ),
+        variant_of_task_id=task_8_id,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_10 = TaskInternal(
+        id=UUID("11111111-1111-4111-8111-111111111110"),
+        slug="spot-race-check-then-act",
+        title="Spot the Seat Overselling Race Condition",
+        stack="node-sql",
+        mode="spot-the-bug",
+        concept_tag="concurrency",
+        difficulty="medium",
+        scenario_md=(
+            "### Mobile Bug Drill\n"
+            "When 2 seats remain for a workshop and two students click **Book** at the exact same moment, "
+            "both receive `{ ok: true, status: 200 }` and `seats_left` drops to `-2`.\n\n"
+            "Tap the **exact line** introducing the non-atomic update bug and select the true root cause."
+        ),
+        starter_code=(
+            "function reserveSeats(db, eventId, count) {\n"
+            "  if (!Number.isSafeInteger(count) || count <= 0) {\n"
+            "    return { ok: false, status: 400 };\n"
+            "  }\n"
+            "  const event = db\n"
+            "    .prepare('SELECT seats_left FROM events WHERE id = ?')\n"
+            "    .get(eventId);\n"
+            "  if (!event || event.seats_left < count) {\n"
+            "    return { ok: false, status: 409 };\n"
+            "  }\n"
+            "  db.prepare('UPDATE events SET seats_left = seats_left - ? WHERE id = ?').run(count, eventId);\n"
+            "  return { ok: true, status: 200 };\n"
+            "}"
+        ),
+        test_code="assert.equal(res.changes, 0); // PRIVATE_SENTINEL_TEST_CODE_RACE",
+        spot_bug_line=11,
+        spot_options_json=(
+            SpotOption(
+                id="opt_check_then_act",
+                label=(
+                    "Reading seats_left in JS then running an unguarded UPDATE creates a check-then-act "
+                    "race (TOCTOU): concurrent requests can both pass the check and oversell seats. "
+                    "Guard the UPDATE with AND seats_left >= ? and check result.changes."
+                ),
+            ),
+            SpotOption(
+                id="opt_safe_integer_check",
+                label=(
+                    "Number.isSafeInteger(count) always evaluates to false for small positive integers, "
+                    "rejecting valid bookings with status 400."
+                ),
+            ),
+            SpotOption(
+                id="opt_prepared_stmt_cache",
+                label=(
+                    "Calling db.prepare(...) across requests returns stale seats_left values from "
+                    "SQLite's query planner cache instead of reading the current row."
+                ),
+            ),
+        ),
+        spot_correct_option_id="opt_check_then_act",
+        hints_json=(
+            "Imagine Request A and Request B both execute line 6 before either executes line 11.",
+            "Does the UPDATE statement itself verify that seats_left is still >= count at write time?",
+            "Line 11 updates unconditionally by id alone. Add AND seats_left >= ? to the WHERE clause, pass count as the extra parameter, and return 409 if result.changes === 0.",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    task_11 = TaskInternal(
+        id=UUID("11111111-1111-4111-8111-111111111111"),
+        slug="spot-null-sql-comparison",
+        title="Spot the Empty Active Users Query Bug",
+        stack="node-sql",
+        mode="spot-the-bug",
+        concept_tag="sql-correctness",
+        difficulty="easy",
+        scenario_md=(
+            "### Mobile Bug Drill\n"
+            "An organization has 120 active users whose `deleted_at` column is `NULL`, yet "
+            "`listActiveUsers` always returns `[]` with zero errors.\n\n"
+            "Tap the **exact line** causing every row to be filtered out and select the true root cause."
+        ),
+        starter_code=(
+            "function listActiveUsers(db, orgId, limit = 50) {\n"
+            "  if (!orgId) {\n"
+            "    return [];\n"
+            "  }\n"
+            "  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);\n"
+            "  const sql = `\n"
+            "    SELECT id, email, role, created_at\n"
+            "    FROM users\n"
+            "    WHERE org_id = ?\n"
+            "      AND deleted_at = NULL\n"
+            "    ORDER BY created_at DESC\n"
+            "    LIMIT ?\n"
+            "  `;\n"
+            "  return db.prepare(sql).all(orgId, safeLimit);\n"
+            "}"
+        ),
+        test_code="assert.equal(active.length, 2); // PRIVATE_SENTINEL_TEST_CODE_NULL_SQL",
+        spot_bug_line=10,
+        spot_options_json=(
+            SpotOption(
+                id="opt_null_equality",
+                label=(
+                    "In SQL three-valued logic, deleted_at = NULL always evaluates to UNKNOWN "
+                    "(never TRUE), silently filtering out every row. Use deleted_at IS NULL instead."
+                ),
+            ),
+            SpotOption(
+                id="opt_limit_clamp",
+                label=(
+                    "Math.min(Math.max(Number(limit) || 50, 1), 100) converts safeLimit into a float, "
+                    "causing SQLite LIMIT ? to return zero rows."
+                ),
+            ),
+            SpotOption(
+                id="opt_order_by_desc",
+                label=(
+                    "ORDER BY created_at DESC drops rows with ISO-8601 timestamp strings unless "
+                    "created_at is wrapped in CAST(created_at AS INTEGER)."
+                ),
+            ),
+        ),
+        spot_correct_option_id="opt_null_equality",
+        hints_json=(
+            "Look closely at how SQL checks for the absence of a value compared to JavaScript ===.",
+            "In SQLite (and PostgreSQL/MySQL), what does the expression NULL = NULL evaluate to?",
+            "Line 10 uses deleted_at = NULL, which is always UNKNOWN in SQL WHERE clauses. Replace it with deleted_at IS NULL.",
+        ),
+        variant_of_task_id=None,
+        is_active=True,
+        created_at=_SEED_CREATED_AT,
+    )
+
+    return (
+        task_1,
+        task_2,
+        task_3,
+        task_4,
+        task_5,
+        task_6,
+        task_7,
+        task_8,
+        task_9,
+        task_10,
+        task_11,
+    )

@@ -11,6 +11,7 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/components/AuthProvider";
 import { ErrorBanner } from "@/components/ErrorBanner";
@@ -18,14 +19,50 @@ import { COLORS } from "@/theme";
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { configured, signIn, signUp } = useAuth();
+  const { configured, signIn, signUp, signInWithGoogle } = useAuth();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
   const lockRef = useRef(false);
+
+  const navigateAfterSignIn = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/(tabs)");
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (lockRef.current || !configured) return;
+    lockRef.current = true;
+    setGoogleSubmitting(true);
+    setErrorMessage(null);
+    setConfirmationMessage(null);
+
+    try {
+      const result = await signInWithGoogle();
+      if (result.cancelled) {
+        return;
+      }
+      if (result.error) {
+        setErrorMessage(result.error);
+        return;
+      }
+      navigateAfterSignIn();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Google sign-in failed."
+      );
+    } finally {
+      lockRef.current = false;
+      setGoogleSubmitting(false);
+    }
+  };
 
   const handleSubmit = async () => {
     if (lockRef.current) return;
@@ -59,11 +96,7 @@ export default function LoginScreen() {
         );
         return;
       }
-      if (router.canGoBack()) {
-        router.back();
-      } else {
-        router.replace("/(tabs)");
-      }
+      navigateAfterSignIn();
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Authentication failed."
@@ -151,6 +184,33 @@ export default function LoginScreen() {
               </View>
             ) : null}
 
+            <Pressable
+              onPress={handleGoogleSignIn}
+              disabled={submitting || googleSubmitting || !configured}
+              style={({ pressed }) => [
+                styles.googleButton,
+                (submitting || googleSubmitting || !configured) && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+            >
+              {googleSubmitting ? (
+                <ActivityIndicator color={COLORS.textPrimary} />
+              ) : (
+                <View style={styles.googleInner}>
+                  <Ionicons name="logo-google" size={18} color={COLORS.textPrimary} />
+                  <Text style={styles.googleText}>Continue with Google</Text>
+                </View>
+              )}
+            </Pressable>
+
+            <View style={styles.dividerRow} accessibilityElementsHidden>
+              <View style={styles.dividerLine} />
+              <Text style={styles.dividerText}>or</Text>
+              <View style={styles.dividerLine} />
+            </View>
+
             <View style={styles.field}>
               <Text style={styles.label}>Email</Text>
               <TextInput
@@ -181,10 +241,10 @@ export default function LoginScreen() {
 
             <Pressable
               onPress={handleSubmit}
-              disabled={submitting || !configured}
+              disabled={submitting || googleSubmitting || !configured}
               style={({ pressed }) => [
                 styles.submitButton,
-                (submitting || !configured) && styles.disabled,
+                (submitting || googleSubmitting || !configured) && styles.disabled,
                 pressed && styles.pressed,
               ]}
               accessibilityRole="button"
@@ -274,6 +334,42 @@ const styles = StyleSheet.create({
     color: COLORS.emeraldText,
     fontSize: 13,
     lineHeight: 19,
+  },
+  googleButton: {
+    minHeight: 48,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.elevated,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 14,
+  },
+  googleInner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  googleText: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    fontWeight: "600",
+  },
+  dividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: COLORS.line,
+  },
+  dividerText: {
+    color: COLORS.textMuted,
+    fontSize: 12,
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
   },
   field: {
     gap: 6,

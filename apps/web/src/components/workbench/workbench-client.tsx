@@ -7,8 +7,10 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   Clock,
   GitCompareArrows,
+  History,
   Lightbulb,
   Loader2,
   Lock,
@@ -72,6 +74,15 @@ function extractStoredFeedback(attempt: AttemptResponse): ExplanationFeedback | 
   return parsed.success ? parsed.data : null;
 }
 
+function formatAttemptTimestamp(iso: string): string {
+  return new Date(iso).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function WorkbenchClient({
   task,
   variantTask,
@@ -86,6 +97,9 @@ export function WorkbenchClient({
   const [mobileTab, setMobileTab] = useState<MobileTab>("problem");
 
   const [attempt, setAttempt] = useState<AttemptResponse | null>(null);
+  const [taskAttempts, setTaskAttempts] = useState<AttemptResponse[]>([]);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [baselinePassedAttemptId, setBaselinePassedAttemptId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<TestRunResult | null>(null);
   const [codeDiff, setCodeDiff] = useState<string>("");
@@ -171,7 +185,9 @@ export function WorkbenchClient({
         const { attempts } = await api.listAttempts(controller.signal);
         if (controller.signal.aborted) return;
 
-        const matching = attempts.find((a) => a.task_id === task.id) ?? null;
+        const matchingList = attempts.filter((a) => a.task_id === task.id);
+        setTaskAttempts(matchingList);
+        const matching = matchingList[0] ?? null;
         if (matching) {
           setAttempt(matching);
           setHintsUsedCount(matching.hints_used_count);
@@ -227,6 +243,7 @@ export function WorkbenchClient({
       const api = createBrowserApiClient(getAccessToken);
       const created = await api.createAttempt({ task_id: task.id }, signal);
       setAttempt(created);
+      setTaskAttempts((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
       setHintsUsedCount(created.hints_used_count);
       return created;
     },
@@ -264,6 +281,11 @@ export function WorkbenchClient({
       if (controller.signal.aborted) return;
 
       setAttempt(result.attempt);
+      setTaskAttempts((prev) => {
+        const rest = prev.filter((item) => item.id !== result.attempt.id);
+        return [result.attempt, ...rest];
+      });
+      setSelectedHistoryId(null);
       setTestResult(result.test_result);
       setCodeDiff(result.code_diff);
       setHintsUsedCount(result.attempt.hints_used_count);
@@ -359,6 +381,9 @@ export function WorkbenchClient({
       if (controller.signal.aborted) return;
 
       setAttempt(response.attempt);
+      setTaskAttempts((prev) =>
+        prev.map((item) => (item.id === response.attempt.id ? response.attempt : item))
+      );
       setExplanationFeedback(response.explanation_feedback);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -432,6 +457,19 @@ export function WorkbenchClient({
 
   const testsPassed = Boolean(attempt?.tests_passed);
   const busy = runningTests || requestingHint || submittingExplanation || creatingProof;
+  const selectedHistoryIndex = selectedHistoryId
+    ? taskAttempts.findIndex((item) => item.id === selectedHistoryId)
+    : -1;
+  const inspectedHistoryAttempt =
+    selectedHistoryIndex > 0 ? (taskAttempts[selectedHistoryIndex] ?? null) : null;
+  const displayedTestResult = inspectedHistoryAttempt
+    ? extractStoredTestResult(inspectedHistoryAttempt)
+    : testResult;
+  const displayedCodeDiff = inspectedHistoryAttempt
+    ? extractStoredDiff(inspectedHistoryAttempt)
+    : codeDiff;
+  const inspectedAttemptNumber =
+    inspectedHistoryAttempt !== null ? taskAttempts.length - selectedHistoryIndex : taskAttempts.length;
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
@@ -466,19 +504,27 @@ export function WorkbenchClient({
             {confirmReset ? "Confirm Reset" : "Reset Starter Code"}
           </button>
 
-          <button
-            type="button"
-            onClick={handleRunTests}
-            disabled={busy}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {runningTests ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            )}
-            {runningTests ? "Running Tests..." : isAuthenticated ? "Run Tests" : "Sign In & Run"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRunTests}
+              disabled={busy}
+              className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-emerald-500 px-4 text-xs font-semibold text-zinc-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {runningTests ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              )}
+              {runningTests ? "Running Tests..." : isAuthenticated ? "Run Tests" : "Sign In & Run"}
+            </button>
+            <span
+              className="hidden items-center rounded border border-line bg-elevated px-2 py-1 font-mono text-[10px] text-zinc-400 sm:inline-flex"
+              title="Run tests with Ctrl+Enter (Windows/Linux) or Cmd+Enter (macOS)"
+            >
+              Ctrl+Enter
+            </span>
+          </div>
         </div>
       </div>
 
@@ -776,8 +822,121 @@ export function WorkbenchClient({
                 Draft auto-saved in session
               </span>
             </div>
-            <CodeEditor value={code} onChange={handleCodeChange} readOnly={runningTests} />
+            <CodeEditor
+              value={code}
+              onChange={handleCodeChange}
+              onRunShortcut={() => void handleRunTests()}
+              readOnly={runningTests}
+            />
           </section>
+
+          {taskAttempts.length > 1 ? (
+            <section
+              className={`rounded-xl border border-line bg-surface ${
+                mobileTab === "editor" ? "hidden lg:block" : "block"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((open) => !open)}
+                aria-expanded={historyOpen}
+                className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-elevated/40"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <History className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+                  <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                    Attempt History
+                  </span>
+                  <span className="font-mono text-[11px] text-zinc-500">
+                    {taskAttempts.length} attempts
+                  </span>
+                  {inspectedHistoryAttempt ? (
+                    <StatusBadge tone="amber">
+                      Viewing #{inspectedAttemptNumber}
+                    </StatusBadge>
+                  ) : null}
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 text-zinc-400 transition-transform ${
+                    historyOpen ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {historyOpen ? (
+                <div className="divide-y divide-line border-t border-line">
+                  {taskAttempts.map((item, index) => {
+                    const attemptNumber = taskAttempts.length - index;
+                    const isLatest = index === 0;
+                    const isSelected = isLatest
+                      ? selectedHistoryId === null
+                      : selectedHistoryId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`flex flex-col gap-2 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+                          isSelected ? "bg-elevated/60" : "bg-canvas/40"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-zinc-200">
+                            #{attemptNumber}
+                          </span>
+                          <StatusBadge
+                            tone={
+                              item.tests_passed
+                                ? "emerald"
+                                : item.status === "failed"
+                                  ? "rose"
+                                  : "amber"
+                            }
+                          >
+                            {item.tests_passed ? "passed" : item.status}
+                          </StatusBadge>
+                          <span className="font-mono text-[11px] text-zinc-400">
+                            {item.hints_used_count} / 3 hints
+                          </span>
+                          <span className="text-[11px] text-zinc-500">
+                            {formatAttemptTimestamp(item.updated_at)}
+                          </span>
+                          {isLatest ? (
+                            <span className="font-mono text-[10px] uppercase text-emerald-400">
+                              Latest
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedHistoryId(isLatest ? null : item.id)}
+                            className="inline-flex min-h-[30px] items-center rounded border border-line bg-elevated px-2.5 text-[11px] font-medium text-zinc-200 hover:border-line-strong"
+                          >
+                            {isSelected ? "Inspecting" : "Inspect Output"}
+                          </button>
+                          {item.code_submitted ? (
+                            <button
+                              type="button"
+                              disabled={runningTests}
+                              onClick={() => {
+                                handleCodeChange(item.code_submitted ?? task.starter_code);
+                                setSelectedHistoryId(isLatest ? null : item.id);
+                                setMobileTab("editor");
+                              }}
+                              className="inline-flex min-h-[30px] items-center rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                            >
+                              Load into Editor
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
           <section
             className={`rounded-xl border border-line bg-surface p-5 ${
@@ -785,47 +944,65 @@ export function WorkbenchClient({
             }`}
           >
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
-                Deterministic Test Output
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                  Deterministic Test Output
+                </h2>
+                {inspectedHistoryAttempt ? (
+                  <>
+                    <StatusBadge tone="amber">
+                      Attempt #{inspectedAttemptNumber} snapshot
+                    </StatusBadge>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedHistoryId(null)}
+                      className="font-mono text-[11px] text-emerald-400 hover:text-emerald-300"
+                    >
+                      Back to latest
+                    </button>
+                  </>
+                ) : null}
+              </div>
 
-              {testResult ? (
+              {displayedTestResult ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge
                     tone={
-                      testResult.timed_out
+                      displayedTestResult.timed_out
                         ? "amber"
-                        : testResult.tests_passed
+                        : displayedTestResult.tests_passed
                           ? "emerald"
                           : "rose"
                     }
                   >
-                    {testResult.timed_out
+                    {displayedTestResult.timed_out
                       ? "TIMED OUT"
-                      : testResult.tests_passed
+                      : displayedTestResult.tests_passed
                         ? "PASSED"
                         : "FAILED"}
                   </StatusBadge>
                   <span className="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-400">
                     <Clock className="h-3 w-3" aria-hidden="true" />
-                    {testResult.duration_ms} ms
+                    {displayedTestResult.duration_ms} ms
                   </span>
                   <span className="font-mono text-[11px] text-zinc-400">
-                    {testResult.passed_count} passed / {testResult.failed_count} failed
+                    {displayedTestResult.passed_count} passed / {displayedTestResult.failed_count} failed
                   </span>
                 </div>
               ) : null}
             </div>
 
-            {!testResult ? (
+            {!displayedTestResult ? (
               <div className="flex items-center gap-2.5 rounded-lg border border-line bg-canvas px-4 py-6 text-xs text-zinc-400">
                 <AlertCircle className="h-4 w-4 shrink-0 text-zinc-500" aria-hidden="true" />
-                Run tests to execute your code against the isolated Node.js + SQLite suite.
+                {inspectedHistoryAttempt
+                  ? "No test run output was stored for this attempt."
+                  : "Run tests to execute your code against the isolated Node.js + SQLite suite."}
               </div>
             ) : (
               <div className="space-y-4">
                 <ul className="space-y-2">
-                  {testResult.test_cases.map((tc, index) => (
+                  {displayedTestResult.test_cases.map((tc, index) => (
                     <li
                       key={`${tc.name}-${index}`}
                       className={`rounded-lg border px-3 py-2.5 text-xs ${
@@ -859,18 +1036,18 @@ export function WorkbenchClient({
                   ))}
                 </ul>
 
-                {testResult.stderr_excerpt ? (
+                {displayedTestResult.stderr_excerpt ? (
                   <details className="rounded-lg border border-line bg-canvas">
                     <summary className="cursor-pointer px-3 py-2 font-mono text-xs text-zinc-300 hover:text-zinc-100">
                       stderr output
                     </summary>
                     <pre className="max-h-60 overflow-auto border-t border-line p-3 font-mono text-[11px] text-rose-300">
-                      {testResult.stderr_excerpt}
+                      {displayedTestResult.stderr_excerpt}
                     </pre>
                   </details>
                 ) : null}
 
-                <UnifiedDiffViewer diff={codeDiff} />
+                <UnifiedDiffViewer diff={displayedCodeDiff} />
               </div>
             )}
           </section>

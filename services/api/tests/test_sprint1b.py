@@ -13,7 +13,14 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
-from app.repositories.seed_data import TASK_1_STARTER_CODE, TASK_2_STARTER_CODE
+from app.repositories.seed_data import (
+    TASK_1_STARTER_CODE,
+    TASK_2_STARTER_CODE,
+    TASK_6_STARTER_CODE,
+    TASK_7_STARTER_CODE,
+    TASK_8_STARTER_CODE,
+    TASK_9_STARTER_CODE,
+)
 from app.repositories.task_store import InMemoryTaskStore
 from app.schemas.proofs import PROOF_VERIFICATION_NOTE
 from app.services.ai_evaluator import AiEvaluator
@@ -22,6 +29,198 @@ from app.services.runner import MAX_OUTPUT_BYTES, run_node_tests
 TASK_1_ID = "11111111-1111-4111-8111-111111111101"
 TASK_2_ID = "11111111-1111-4111-8111-111111111102"
 TASK_3_ID = "11111111-1111-4111-8111-111111111103"
+TASK_6_ID = "11111111-1111-4111-8111-111111111106"
+TASK_7_ID = "11111111-1111-4111-8111-111111111107"
+TASK_8_ID = "11111111-1111-4111-8111-111111111108"
+TASK_9_ID = "11111111-1111-4111-8111-111111111109"
+
+TASK_6_SOLUTION = """
+function getOrderRevenueReport(db, customerId) {
+  if (typeof customerId !== 'string' || !customerId.trim()) {
+    const err = new Error('customerId is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const row = db
+    .prepare(`
+      WITH item_totals AS (
+        SELECT order_id, SUM(quantity) AS item_units
+        FROM order_items
+        GROUP BY order_id
+      ),
+      payment_totals AS (
+        SELECT order_id, SUM(amount_paise) AS paid_paise
+        FROM payments
+        GROUP BY order_id
+      )
+      SELECT
+        o.customer_id AS customer_id,
+        COUNT(o.id) AS order_count,
+        COALESCE(SUM(COALESCE(it.item_units, 0)), 0) AS item_units,
+        COALESCE(SUM(o.order_total_paise), 0) AS gross_order_paise,
+        COALESCE(SUM(COALESCE(pt.paid_paise, 0)), 0) AS paid_paise
+      FROM orders o
+      LEFT JOIN item_totals it ON it.order_id = o.id
+      LEFT JOIN payment_totals pt ON pt.order_id = o.id
+      WHERE o.customer_id = ?
+      GROUP BY o.customer_id
+    `)
+    .get(customerId);
+
+  if (!row) {
+    return {
+      customer_id: customerId,
+      order_count: 0,
+      item_units: 0,
+      gross_order_paise: 0,
+      paid_paise: 0,
+      balance_due_paise: 0,
+    };
+  }
+
+  return {
+    customer_id: row.customer_id,
+    order_count: row.order_count,
+    item_units: row.item_units,
+    gross_order_paise: row.gross_order_paise,
+    paid_paise: row.paid_paise,
+    balance_due_paise: row.gross_order_paise - row.paid_paise,
+  };
+}
+
+module.exports = { getOrderRevenueReport };
+"""
+
+TASK_7_SOLUTION = """
+function getInstructorPayoutSummary(db, instructorId) {
+  if (typeof instructorId !== 'string' || !instructorId.trim()) {
+    const err = new Error('instructorId is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const row = db
+    .prepare(`
+      WITH enrollment_totals AS (
+        SELECT course_id, COUNT(*) AS enrollment_count, SUM(fee_paise) AS gross_fee_paise
+        FROM enrollments
+        GROUP BY course_id
+      ),
+      refund_totals AS (
+        SELECT course_id, SUM(amount_paise) AS refund_paise
+        FROM refunds
+        GROUP BY course_id
+      )
+      SELECT
+        c.instructor_id AS instructor_id,
+        COUNT(c.id) AS course_count,
+        COALESCE(SUM(COALESCE(et.enrollment_count, 0)), 0) AS enrollment_count,
+        COALESCE(SUM(COALESCE(et.gross_fee_paise, 0)), 0) AS gross_fee_paise,
+        COALESCE(SUM(COALESCE(rt.refund_paise, 0)), 0) AS refund_paise
+      FROM courses c
+      LEFT JOIN enrollment_totals et ON et.course_id = c.id
+      LEFT JOIN refund_totals rt ON rt.course_id = c.id
+      WHERE c.instructor_id = ?
+      GROUP BY c.instructor_id
+    `)
+    .get(instructorId);
+
+  if (!row) {
+    return {
+      instructor_id: instructorId,
+      course_count: 0,
+      enrollment_count: 0,
+      gross_fee_paise: 0,
+      refund_paise: 0,
+      net_payout_paise: 0,
+    };
+  }
+
+  return {
+    instructor_id: row.instructor_id,
+    course_count: row.course_count,
+    enrollment_count: row.enrollment_count,
+    gross_fee_paise: row.gross_fee_paise,
+    refund_paise: row.refund_paise,
+    net_payout_paise: row.gross_fee_paise - row.refund_paise,
+  };
+}
+
+module.exports = { getInstructorPayoutSummary };
+"""
+
+TASK_8_SOLUTION = """
+function cancelOrder(db, currentUserId, orderId) {
+  if (typeof currentUserId !== 'string' || !currentUserId.trim() || typeof orderId !== 'string' || !orderId.trim()) {
+    const err = new Error('currentUserId and orderId are required');
+    err.status = 400;
+    throw err;
+  }
+
+  const info = db
+    .prepare("UPDATE orders SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'")
+    .run(orderId, currentUserId);
+
+  if (info.changes === 0) {
+    const owned = db
+      .prepare('SELECT status FROM orders WHERE id = ? AND user_id = ?')
+      .get(orderId, currentUserId);
+    if (!owned) {
+      const err = new Error('ORDER_NOT_FOUND');
+      err.status = 404;
+      throw err;
+    }
+    const err = new Error('ORDER_NOT_CANCELLABLE');
+    err.status = 409;
+    throw err;
+  }
+
+  const order = db
+    .prepare('SELECT id, user_id, status, total_paise FROM orders WHERE id = ? AND user_id = ?')
+    .get(orderId, currentUserId);
+
+  return { status: 200, order };
+}
+
+module.exports = { cancelOrder };
+"""
+
+TASK_9_SOLUTION = """
+function voidInvoice(db, orgId, invoiceId) {
+  if (typeof orgId !== 'string' || !orgId.trim() || typeof invoiceId !== 'string' || !invoiceId.trim()) {
+    const err = new Error('orgId and invoiceId are required');
+    err.status = 400;
+    throw err;
+  }
+
+  const info = db
+    .prepare("UPDATE invoices SET status = 'void', voided_at = datetime('now') WHERE id = ? AND org_id = ? AND status IN ('draft', 'open')")
+    .run(invoiceId, orgId);
+
+  if (info.changes === 0) {
+    const owned = db
+      .prepare('SELECT status FROM invoices WHERE id = ? AND org_id = ?')
+      .get(invoiceId, orgId);
+    if (!owned) {
+      const err = new Error('INVOICE_NOT_FOUND');
+      err.status = 404;
+      throw err;
+    }
+    const err = new Error('INVOICE_NOT_VOIDABLE');
+    err.status = 409;
+    throw err;
+  }
+
+  const invoice = db
+    .prepare('SELECT id, org_id, status, amount_paise, voided_at FROM invoices WHERE id = ? AND org_id = ?')
+    .get(invoiceId, orgId);
+
+  return { status: 200, invoice };
+}
+
+module.exports = { voidInvoice };
+"""
 
 TASK_1_SOLUTION = """
 function registerStudent(db, payload) {
@@ -493,6 +692,8 @@ def test_new_spot_drills_evaluate_deterministically_without_leaking_answers() ->
     cases = [
         ("spot-async-missing-await", "11111111-1111-4111-8111-111111111104", 5, "opt_missing_await", "opt_safe_integer"),
         ("spot-sql-unscoped-update", "11111111-1111-4111-8111-111111111105", 7, "opt_missing_tenant_scope", "opt_sql_injection"),
+        ("spot-race-check-then-act", "11111111-1111-4111-8111-111111111110", 11, "opt_check_then_act", "opt_safe_integer_check"),
+        ("spot-null-sql-comparison", "11111111-1111-4111-8111-111111111111", 10, "opt_null_equality", "opt_limit_clamp"),
     ]
     for slug, task_id, bug_line, good_opt, bad_opt in cases:
         task_resp = client.get(f"/v1/tasks/{slug}")
@@ -528,6 +729,43 @@ def test_new_spot_drills_evaluate_deterministically_without_leaking_answers() ->
 # ---------------------------------------------------------------------------
 # 3. Attempt listing & inspectable proof records lifecycle
 # ---------------------------------------------------------------------------
+
+
+def test_sprint4_workbench_tasks_fail_starter_and_pass_reference_fix() -> None:
+    secret = secrets.token_hex(32)
+    client = _build_client(secret)
+    headers = _auth_header(secret)
+
+    cases = [
+        (TASK_6_ID, TASK_6_STARTER_CODE, TASK_6_SOLUTION),
+        (TASK_7_ID, TASK_7_STARTER_CODE, TASK_7_SOLUTION),
+        (TASK_8_ID, TASK_8_STARTER_CODE, TASK_8_SOLUTION),
+        (TASK_9_ID, TASK_9_STARTER_CODE, TASK_9_SOLUTION),
+    ]
+    for task_id, starter_code, reference_solution in cases:
+        att = client.post("/v1/attempts", json={"task_id": task_id}, headers=headers).json()
+        fail_resp = client.post(
+            f"/v1/attempts/{att['id']}/submit",
+            json={"code_submitted": starter_code},
+            headers=headers,
+        )
+        assert fail_resp.status_code == 200
+        assert fail_resp.json()["test_result"]["tests_passed"] is False, f"{task_id} starter unexpectedly passed"
+        assert fail_resp.json()["test_result"]["failed_count"] >= 1
+        assert fail_resp.json()["attempt"]["status"] == "in_progress"
+
+        pass_resp = client.post(
+            f"/v1/attempts/{att['id']}/submit",
+            json={"code_submitted": reference_solution},
+            headers=headers,
+        )
+        assert pass_resp.status_code == 200
+        body = pass_resp.json()
+        assert body["test_result"]["tests_passed"] is True, f"{task_id} solution failed: {body['test_result']}"
+        assert body["test_result"]["passed_count"] == 5
+        assert body["test_result"]["failed_count"] == 0
+        assert body["attempt"]["status"] == "passed"
+        assert body["attempt"]["completed_at"] is not None
 
 
 def test_attempts_list_and_proof_records_privacy_and_verification_note() -> None:
