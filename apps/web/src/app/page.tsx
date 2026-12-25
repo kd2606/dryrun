@@ -2,9 +2,11 @@ import Link from "next/link";
 import {
   ArrowRight,
   Code2,
+  Download,
   GitCompareArrows,
   Lightbulb,
   Play,
+  Smartphone,
   TerminalSquare,
   Zap,
 } from "lucide-react";
@@ -12,6 +14,7 @@ import type { TaskPublic } from "@dryrun/shared";
 import { ErrorBanner } from "@/components/error-banner";
 import { DifficultyBadge, StatusBadge } from "@/components/status-badge";
 import { createOptionalServerApiClient } from "@/lib/api";
+import { getOptionalAndroidApkConfig } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +44,7 @@ async function loadCatalog(): Promise<{ tasks: TaskPublic[]; error: string | nul
 
 export default async function HomePage() {
   const { tasks, error } = await loadCatalog();
+  const androidApk = getOptionalAndroidApkConfig();
   const workbenchTasks = tasks
     .filter((task) => task.mode === "workbench")
     .sort(
@@ -257,6 +261,50 @@ export default async function HomePage() {
                 </Link>
               ))}
             </div>
+          )}
+        </div>
+      </section>
+
+      {/* Android companion app download */}
+      <section
+        id="android-app"
+        className="mt-16 scroll-mt-20 rounded-xl border border-line bg-surface p-6 sm:p-7"
+      >
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="max-w-xl">
+            <div className="flex flex-wrap items-center gap-2">
+              <Smartphone className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <h2 className="text-base font-semibold tracking-tight text-zinc-100">
+                Android Companion App
+              </h2>
+              {androidApk.version ? (
+                <StatusBadge tone="zinc">{androidApk.version}</StatusBadge>
+              ) : null}
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+              3-min Spot-the-Bug drills &amp; viva defense on Android. Direct beta APK — allow
+              &lsquo;Install unknown apps&rsquo; when prompted.
+            </p>
+          </div>
+
+          {androidApk.url ? (
+            <a
+              href={androidApk.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-md border border-emerald-500/50 bg-emerald-500 px-5 text-sm font-semibold text-zinc-950 transition-colors hover:bg-emerald-400"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Download Android APK
+            </a>
+          ) : (
+            <span
+              aria-disabled="true"
+              className="inline-flex min-h-[44px] shrink-0 cursor-not-allowed items-center justify-center gap-2 rounded-md border border-line bg-elevated px-5 text-sm font-medium text-zinc-500"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Android APK build coming soon
+            </span>
           )}
         </div>
       </section>

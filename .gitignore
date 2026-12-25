@@ -49,6 +49,8 @@ web-build/
 *.key
 *.mobileprovision
 *.orig.*
+*.apk
+*.aab
 
 # SQLite temporary & local database files
 *.db

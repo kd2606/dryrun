@@ -15,6 +15,7 @@ const NAV_LINKS = [
   { href: "/arena/retry-duplicate-registration", label: "Arena", prefix: "/arena" },
   { href: "/drills/spot-sql-join-inflation", label: "Drills", prefix: "/drills" },
   { href: "/proofs", label: "Proofs", prefix: "/proofs" },
+  { href: "/#android-app", label: "Android App", prefix: "/#android-app" },
 ] as const;
 
 export function Navbar({ initialUserEmail }: NavbarProps) {
@@ -97,7 +98,9 @@ export function Navbar({ initialUserEmail }: NavbarProps) {
 
           <nav aria-label="Primary navigation" className="hidden items-center gap-1 md:flex">
             {NAV_LINKS.map((link) => {
-              const active = pathname === link.href || pathname.startsWith(`${link.prefix}/`);
+              const active =
+                !link.prefix.includes("#") &&
+                (pathname === link.href || pathname.startsWith(`${link.prefix}/`));
               return (
                 <Link
                   key={link.prefix}
@@ -176,7 +179,9 @@ export function Navbar({ initialUserEmail }: NavbarProps) {
         >
           <nav aria-label="Mobile navigation" className="flex flex-col gap-1">
             {NAV_LINKS.map((link) => {
-              const active = pathname === link.href || pathname.startsWith(`${link.prefix}/`);
+              const active =
+                !link.prefix.includes("#") &&
+                (pathname === link.href || pathname.startsWith(`${link.prefix}/`));
               return (
                 <Link
                   key={link.prefix}

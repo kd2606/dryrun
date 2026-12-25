@@ -12,7 +12,8 @@
       "bundleIdentifier": "dev.dryrun.mobile"
     },
     "android": {
-      "package": "dev.dryrun.mobile",
+      "package": "in.dryrun.app",
+      "versionCode": 1,
       "softwareKeyboardLayoutMode": "resize"
     },
     "web": {

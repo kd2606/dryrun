@@ -1,0 +1,48 @@
+# Render Blueprint for DryRun FastAPI + Node.js 22 LTS execution backend.
+# Secret values are marked sync: false and must be entered in the Render Dashboard.
+services:
+  - type: web
+    name: dryrun-api
+    runtime: docker
+    plan: free # Note: free tier spins down after idle; upgrade to starter for always-on latency.
+    dockerfilePath: ./services/api/Dockerfile
+    dockerContext: ./services/api
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: TRUSTED_PROXY_COUNT
+        value: "1"
+      - key: RUNNER_MAX_CONCURRENCY
+        value: "3"
+      - key: RATE_LIMIT_REQUESTS
+        value: "60"
+      - key: RATE_LIMIT_WINDOW_SECONDS
+        value: "60"
+      - key: RATE_LIMIT_MAX_CLIENTS
+        value: "10000"
+      - key: RATE_LIMIT_SUBMIT_REQUESTS
+        value: "12"
+      - key: RATE_LIMIT_SUBMIT_WINDOW_SECONDS
+        value: "60"
+      - key: RATE_LIMIT_AI_REQUESTS
+        value: "8"
+      - key: RATE_LIMIT_AI_WINDOW_SECONDS
+        value: "60"
+      - key: SUPABASE_JWT_AUDIENCE
+        value: authenticated
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_JWKS_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false # Exact HTTPS Vercel origin(s), e.g. https://dryrun.vercel.app (no trailing slash, no *)
+      - key: GEMINI_API_KEY
+        sync: false

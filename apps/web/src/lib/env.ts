@@ -100,3 +100,25 @@ export function getOptionalSiteUrl(): string | null {
   const result = HttpUrlSchema.safeParse(process.env.NEXT_PUBLIC_SITE_URL);
   return result.success ? result.data : null;
 }
+
+const HttpsUrlSchema = z
+  .string()
+  .url()
+  .refine((value) => value.startsWith("https://"), "Must start with https://");
+
+export function getOptionalAndroidApkConfig(): {
+  url: string | null;
+  version: string | null;
+} {
+  const rawUrl = process.env.NEXT_PUBLIC_ANDROID_APK_URL?.trim() ?? "";
+  const urlResult = HttpsUrlSchema.safeParse(rawUrl);
+
+  const rawVersion = process.env.NEXT_PUBLIC_ANDROID_APK_VERSION?.trim() ?? "";
+  const version =
+    rawVersion.length > 0 && rawVersion.length <= 32 ? rawVersion : null;
+
+  return {
+    url: rawUrl.length > 0 && urlResult.success ? urlResult.data : null,
+    version,
+  };
+}
