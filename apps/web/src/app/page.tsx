@@ -41,7 +41,12 @@ async function loadCatalog(): Promise<{ tasks: TaskPublic[]; error: string | nul
 
 export default async function HomePage() {
   const { tasks, error } = await loadCatalog();
-  const workbenchTasks = tasks.filter((task) => task.mode === "workbench");
+  const workbenchTasks = tasks
+    .filter((task) => task.mode === "workbench")
+    .sort(
+      (a, b) =>
+        Number(a.variant_of_task_id !== null) - Number(b.variant_of_task_id !== null)
+    );
   const drillTasks = tasks.filter((task) => task.mode === "spot-the-bug");
   const taskById = new Map(tasks.map((task) => [task.id, task]));
 
