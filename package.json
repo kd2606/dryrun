@@ -17,6 +17,8 @@
     "clean": "npm run clean --workspaces --if-present"
   },
   "overrides": {
-    "react-native": "0.88.2"
+    "react-native": "0.88.2",
+    "react-native-reanimated": "4.7.1",
+    "react-native-worklets": "0.13.3"
   }
 }
