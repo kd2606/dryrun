@@ -1,0 +1,6 @@
+name = "dryrun-keepalive"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["*/10 2-19 * * *"]

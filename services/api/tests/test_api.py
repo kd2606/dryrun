@@ -120,6 +120,11 @@ def test_health_endpoint_returns_200_and_security_headers(client: TestClient) ->
     assert response.headers["referrer-policy"] == "no-referrer"
     assert response.headers["cache-control"] == "no-store"
 
+    head_response = client.head("/health")
+    assert head_response.status_code == 200
+    assert head_response.content == b""
+    assert head_response.headers["x-content-type-options"] == "nosniff"
+
 
 # ---------------------------------------------------------------------------
 # 2. Public task endpoints NEVER leak hidden fields

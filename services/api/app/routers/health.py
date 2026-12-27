@@ -7,6 +7,6 @@ from app.schemas.common import HealthResponse
 router = APIRouter(tags=["health"])
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
 def get_health(request: Request) -> HealthResponse:
     return HealthResponse(status="ok", env=request.app.state.settings.app_env)
