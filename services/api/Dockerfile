@@ -1,4 +1,4 @@
-# Hardened production container for DryRun FastAPI + isolated Node.js 22 LTS runner
+# Hardened production container for DryRun FastAPI + isolated Node.js 24 LTS runner
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -6,13 +6,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Install Node.js 22 LTS (>= 22.13 required for node:sqlite, node:test, and --permission),
+# Install Node.js 24 LTS (>= 24.0 for parity with local dev, node:sqlite, node:test, and --permission),
 # then remove bootstrap packages to keep the runtime image minimal.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
-    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    && node -e "const [maj, min] = process.versions.node.split('.').map(Number); if (maj < 22 || (maj === 22 && min < 13)) { console.error('Unsupported Node version:', process.versions.node); process.exit(1); } console.log('Verified Node.js', process.versions.node);" \
+    && node -e "const [maj] = process.versions.node.split('.').map(Number); if (maj < 24) { console.error('Unsupported Node version:', process.versions.node); process.exit(1); } console.log('Verified Node.js', process.versions.node);" \
     && apt-get purge -y --auto-remove curl gnupg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -28,6 +28,10 @@ RUN groupadd --system dryrun \
 COPY --chown=dryrun:dryrun app ./app
 
 USER dryrun
+
+# Build-time sandbox self-test: prove node:test + node:sqlite passes in-process
+# and child_process stays blocked under --permission on the target Linux image.
+RUN python -c 'import json; from app.services.runner import run_node_tests; ok = run_node_tests(code_submitted="const { DatabaseSync } = require(\"node:sqlite\"); module.exports = { check: () => new DatabaseSync(\":memory:\").prepare(\"SELECT 1 AS v\").get().v };", test_code="const test = require(\"node:test\"); const assert = require(\"node:assert/strict\"); const { check } = require(\"./solution\"); test(\"sqlite\", () => assert.equal(check(), 1));", timeout_seconds=5.0); assert ok.tests_passed and ok.passed_count == 1 and ok.failed_count == 0, ok; cp = run_node_tests(code_submitted="const cp = require(\"node:child_process\"); module.exports = { boom: () => cp.execSync(\"echo PWNED\") };", test_code="const test = require(\"node:test\"); const { boom } = require(\"./solution\"); test(\"cp\", () => boom());", timeout_seconds=5.0); blob = json.dumps(cp.model_dump(mode="json")); assert (not cp.tests_passed) and ("ERR_ACCESS_DENIED" in blob or "Access to this API has been restricted" in blob) and "PWNED" not in blob, cp; print("Sandbox self-test PASSED:", ok.duration_ms, "ms")'
 
 EXPOSE 8000
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -61,9 +62,13 @@ def _build_minimal_env(node_executable: str, tmp_dir: str) -> dict[str, str]:
     return env
 
 
+_PERMISSION_FLAG_RE = re.compile(r"(?<!\S)--permission(?=\s|=|,|$)")
+_EXP_PERMISSION_FLAG_RE = re.compile(r"(?<!\S)--experimental-permission(?=\s|=|,|$)")
+
+
 @lru_cache(maxsize=4)
-def _detect_node_sandbox_flags(node_executable: str) -> tuple[str, tuple[str, ...]]:
-    """Detect stable vs experimental permission and test-isolation flags once per binary."""
+def _detect_node_sandbox_flags(node_executable: str) -> str:
+    """Detect stable --permission vs legacy --experimental-permission flag once per binary."""
     env = {"PATH": os.path.dirname(node_executable), "NODE_ENV": "test"}
     if os.name == "nt":
         system_root = os.environ.get("SYSTEMROOT") or os.environ.get("SystemRoot")
@@ -83,13 +88,12 @@ def _detect_node_sandbox_flags(node_executable: str) -> tuple[str, tuple[str, ..
     except (OSError, subprocess.SubprocessError):
         help_text = ""
 
-    if "--permission" in help_text:
-        permission_flag = "--permission"
-    else:
-        permission_flag = "--experimental-permission"
-
-    isolation_args = ("--test-isolation=none",) if "--test-isolation" in help_text else ()
-    return permission_flag, isolation_args
+    # Fail closed on --permission if probing fails or output is unrecognized.
+    if _PERMISSION_FLAG_RE.search(help_text):
+        return "--permission"
+    if _EXP_PERMISSION_FLAG_RE.search(help_text):
+        return "--experimental-permission"
+    return "--permission"
 
 
 def _drain_stream_capped(stream: Any, target: dict[str, Any], key: str, limit: int) -> None:
@@ -162,46 +166,69 @@ def _terminate_process_tree(proc: subprocess.Popen[bytes], minimal_env: dict[str
         pass
 
 
-def _build_reporter_source(start_marker: str, end_marker: str) -> str:
+def _build_harness_source(test_filename: str, start_marker: str, end_marker: str) -> str:
+    """Build an in-process node:test harness that never spawns child processes."""
     return (
+        "import { run } from 'node:test';\n"
+        "import path from 'node:path';\n"
         "const MAX_STDERR = 16384;\n"
-        "export default async function* dryrunReporter(source) {\n"
-        "  const cases = [];\n"
-        "  let stderrBuf = '';\n"
-        "  let stderrTruncated = false;\n"
-        "  for await (const event of source) {\n"
-        "    if (event.type === 'test:stderr' && event.data && typeof event.data.message === 'string') {\n"
-        "      if (stderrBuf.length < MAX_STDERR) {\n"
-        "        const remaining = MAX_STDERR - stderrBuf.length;\n"
-        "        if (event.data.message.length <= remaining) {\n"
-        "          stderrBuf += event.data.message;\n"
-        "        } else {\n"
-        "          stderrBuf += event.data.message.slice(0, remaining);\n"
-        "          stderrTruncated = true;\n"
-        "        }\n"
+        "const MAX_NAME = 300;\n"
+        "const MAX_MESSAGE = 2000;\n"
+        f"const START_MARKER = {json.dumps(start_marker)};\n"
+        f"const END_MARKER = {json.dumps(end_marker)};\n"
+        f"const testFile = path.resolve({json.dumps(test_filename)});\n"
+        "const testBasename = path.basename(testFile);\n"
+        "const stringify = JSON.stringify;\n"
+        "const writeStdout = process.stdout.write.bind(process.stdout);\n"
+        "const cases = [];\n"
+        "let stderrBuf = '';\n"
+        "let stderrTruncated = false;\n"
+        "let hasFailed = false;\n"
+        "// Run strictly in-process (isolation: 'none') so --permission never needs --allow-child-process.\n"
+        "const stream = run({\n"
+        "  files: [testFile],\n"
+        "  concurrency: 1,\n"
+        "  isolation: 'none',\n"
+        "});\n"
+        "for await (const event of stream) {\n"
+        "  if (event.type === 'test:stderr' && event.data && typeof event.data.message === 'string') {\n"
+        "    if (stderrBuf.length < MAX_STDERR) {\n"
+        "      const remaining = MAX_STDERR - stderrBuf.length;\n"
+        "      if (event.data.message.length <= remaining) {\n"
+        "        stderrBuf += event.data.message;\n"
         "      } else {\n"
+        "        stderrBuf += event.data.message.slice(0, remaining);\n"
         "        stderrTruncated = true;\n"
         "      }\n"
-        "      continue;\n"
+        "    } else {\n"
+        "      stderrTruncated = true;\n"
         "    }\n"
-        "    if (event.type === 'test:pass' || event.type === 'test:fail') {\n"
-        "      const data = event.data ?? {};\n"
-        "      if (data.skip || data.todo) continue;\n"
-        "      const details = data.details ?? {};\n"
-        "      let message = null;\n"
-        "      if (event.type === 'test:fail' && details.error) {\n"
-        "        const raw = details.error.message ?? String(details.error);\n"
-        "        message = String(raw).slice(0, 2000);\n"
-        "      }\n"
-        "      cases.push({\n"
-        "        name: String(data.name ?? 'unnamed test').slice(0, 300),\n"
-        "        passed: event.type === 'test:pass',\n"
-        "        message,\n"
-        "      });\n"
-        "    }\n"
+        "    continue;\n"
         "  }\n"
-        "  const report = { cases, stderr: stderrBuf, stderr_truncated: stderrTruncated };\n"
-        f"  yield {json.dumps(start_marker)} + JSON.stringify(report) + {json.dumps(end_marker)} + '\\n';\n"
+        "  if (event.type === 'test:pass' || event.type === 'test:fail') {\n"
+        "    const data = event.data ?? {};\n"
+        "    if (data.skip || data.todo) continue;\n"
+        "    const details = data.details ?? {};\n"
+        "    let message = null;\n"
+        "    if (event.type === 'test:fail') {\n"
+        "      hasFailed = true;\n"
+        "      if (details.error) {\n"
+        "        const raw = details.error.message ?? String(details.error);\n"
+        "        message = String(raw).slice(0, MAX_MESSAGE);\n"
+        "      }\n"
+        "    }\n"
+        "    const rawName = String(data.name ?? 'unnamed test');\n"
+        "    const safeName = rawName === testFile ? testBasename : rawName;\n"
+        "    cases.push({\n"
+        "      name: safeName.slice(0, MAX_NAME),\n"
+        "      passed: event.type === 'test:pass',\n"
+        "      message,\n"
+        "    });\n"
+        "  }\n"
+        "}\n"
+        "writeStdout(START_MARKER + stringify({ cases, stderr: stderrBuf, stderr_truncated: stderrTruncated }) + END_MARKER + '\\n');\n"
+        "if (hasFailed) {\n"
+        "  process.exitCode = 1;\n"
         "}\n"
     )
 
@@ -274,28 +301,25 @@ def run_node_tests(
         solution_path = tmp_path / "solution.js"
         test_filename = "task.test.js"
         test_path = tmp_path / test_filename
-        reporter_path = tmp_path / f"_dryrun_reporter_{nonce}.mjs"
+        harness_filename = f"_dryrun_harness_{nonce}.mjs"
+        harness_path = tmp_path / harness_filename
 
         solution_path.write_text(code_submitted, encoding="utf-8")
         test_path.write_text(test_code, encoding="utf-8")
-        reporter_path.write_text(
-            _build_reporter_source(start_marker, end_marker),
+        harness_path.write_text(
+            _build_harness_source(test_filename, start_marker, end_marker),
             encoding="utf-8",
         )
 
         minimal_env = _build_minimal_env(node_executable, resolved_tmp_dir)
-        permission_flag, isolation_args = _detect_node_sandbox_flags(node_executable)
+        permission_flag = _detect_node_sandbox_flags(node_executable)
         cmd = [
             node_executable,
             permission_flag,
             f"--allow-fs-read={resolved_tmp_dir}",
             "--max-old-space-size=192",
             "--disallow-code-generation-from-strings",
-            "--test",
-            "--test-concurrency=1",
-            *isolation_args,
-            f"--test-reporter={reporter_path.as_uri()}",
-            test_filename,
+            harness_filename,
         ]
 
         popen_kwargs: dict[str, Any] = {
