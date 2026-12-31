@@ -92,6 +92,7 @@ export function WorkbenchClient({
   const router = useRouter();
   const draftKey = `dryrun:draft:${task.slug}`;
 
+  const [mounted, setMounted] = useState(false);
   const [code, setCode] = useState<string>(task.starter_code);
   const [confirmReset, setConfirmReset] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>("problem");
@@ -136,6 +137,10 @@ export function WorkbenchClient({
     }
     router.push(`/login?next=${encodeURIComponent(`/arena/${task.slug}`)}`);
   }, [code, draftKey, router, task.slug]);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Restore saved draft from sessionStorage on mount.
   useEffect(() => {
@@ -818,9 +823,11 @@ export function WorkbenchClient({
           <section className={mobileTab === "output" ? "hidden lg:block" : "block"}>
             <div className="mb-2 flex items-center justify-between">
               <span className="font-mono text-xs text-zinc-400">solution.js</span>
-              <span className="font-mono text-[11px] text-zinc-500">
-                Draft auto-saved in session
-              </span>
+              {mounted ? (
+                <span className="font-mono text-[11px] text-zinc-500">
+                  Draft auto-saved in session
+                </span>
+              ) : null}
             </div>
             <CodeEditor
               value={code}
@@ -842,7 +849,7 @@ export function WorkbenchClient({
                 aria-expanded={historyOpen}
                 className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-elevated/40"
               >
-                <div className="flex flex-wrap items-center gap-2">
+                <span className="flex flex-wrap items-center gap-2">
                   <History className="h-4 w-4 text-zinc-400" aria-hidden="true" />
                   <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
                     Attempt History
@@ -855,7 +862,7 @@ export function WorkbenchClient({
                       Viewing #{inspectedAttemptNumber}
                     </StatusBadge>
                   ) : null}
-                </div>
+                </span>
                 <ChevronDown
                   className={`h-4 w-4 text-zinc-400 transition-transform ${
                     historyOpen ? "rotate-180" : ""
@@ -897,9 +904,11 @@ export function WorkbenchClient({
                           <span className="font-mono text-[11px] text-zinc-400">
                             {item.hints_used_count} / 3 hints
                           </span>
-                          <span className="text-[11px] text-zinc-500">
-                            {formatAttemptTimestamp(item.updated_at)}
-                          </span>
+                          {mounted ? (
+                            <span className="text-[11px] text-zinc-500">
+                              {formatAttemptTimestamp(item.updated_at)}
+                            </span>
+                          ) : null}
                           {isLatest ? (
                             <span className="font-mono text-[10px] uppercase text-emerald-400">
                               Latest

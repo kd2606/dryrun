@@ -35,8 +35,15 @@ export default async function RootLayout({
   const session = await getOptionalServerSession();
 
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable} dark`}>
-      <body className="flex min-h-screen flex-col bg-canvas font-sans text-zinc-100">
+    <html
+      lang="en"
+      className={`${inter.variable} ${jetbrainsMono.variable} dark`}
+      suppressHydrationWarning
+    >
+      <body
+        className="flex min-h-screen flex-col bg-canvas font-sans text-zinc-100"
+        suppressHydrationWarning
+      >
         <Navbar initialUserEmail={session.user?.email ?? null} />
         <main className="flex-1">{children}</main>
       </body>

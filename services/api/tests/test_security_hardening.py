@@ -261,6 +261,67 @@ module.exports = { registerStudent };
     assert "Code generation from strings disallowed" in eval_dump
 
 
+def test_redteam_network_and_escape_modules_blocked() -> None:
+    solution_code = """
+const { DatabaseSync } = require('node:sqlite');
+
+function checkSqlite() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)');
+  db.prepare('INSERT INTO t (val) VALUES (?)').run('ok');
+  return db.prepare('SELECT val FROM t WHERE id = 1').get().val;
+}
+
+module.exports = { checkSqlite };
+"""
+    test_code = """
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { checkSqlite } = require('./solution');
+
+test('global network APIs are removed and frozen', () => {
+  assert.equal(typeof globalThis.fetch, 'undefined');
+  assert.equal(typeof globalThis.WebSocket, 'undefined');
+});
+
+test('blocked CJS modules throw ERR_ACCESS_DENIED', () => {
+  for (const mod of ['net', 'node:http', 'https']) {
+    assert.throws(
+      () => require(mod),
+      (err) => err && err.code === 'ERR_ACCESS_DENIED'
+    );
+  }
+});
+
+test('process.getBuiltinModule blocks escape modules', () => {
+  assert.throws(
+    () => process.getBuiltinModule?.('net'),
+    (err) => err && err.code === 'ERR_ACCESS_DENIED'
+  );
+});
+
+test('dynamic ESM import blocks escape modules', async () => {
+  await assert.rejects(
+    async () => import('node:dns'),
+    (err) => err && err.code === 'ERR_ACCESS_DENIED'
+  );
+});
+
+test('node:sqlite and node:test continue to work normally', () => {
+  assert.equal(checkSqlite(), 'ok');
+});
+"""
+    result = run_node_tests(
+        code_submitted=solution_code,
+        test_code=test_code,
+        timeout_seconds=5.0,
+    )
+    assert result.tests_passed is True, result.model_dump(mode="json")
+    assert result.passed_count == 5
+    assert result.failed_count == 0
+    assert result.timed_out is False
+
+
 # ---------------------------------------------------------------------------
 # 4. Infinite Loop Timeout, Output Flood & Oversized Payload Blocked
 # ---------------------------------------------------------------------------

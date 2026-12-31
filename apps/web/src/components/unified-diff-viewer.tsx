@@ -36,9 +36,9 @@ export function UnifiedDiffViewer({
             rowClass = "bg-rose-500/10 text-rose-300";
           }
           return (
-            <div key={index} className={`px-3 whitespace-pre ${rowClass}`}>
+            <span key={index} className={`block px-3 whitespace-pre ${rowClass}`}>
               {line.length > 0 ? line : " "}
-            </div>
+            </span>
           );
         })}
       </pre>
