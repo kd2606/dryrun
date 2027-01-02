@@ -158,6 +158,7 @@ export function WorkbenchClient({
   const handleCodeChange = useCallback(
     (nextValue: string) => {
       setCode(nextValue);
+      setSelectedHistoryId(null);
       setConfirmReset(false);
       try {
         sessionStorage.setItem(draftKey, nextValue);
@@ -368,8 +369,14 @@ export function WorkbenchClient({
     }
   };
 
+  // The server echoes the exact tested revision. Compare it to every editor source,
+  // including restored drafts, reset and history loads.
+  const testedCode = attempt?.code_submitted;
+  const modified = testedCode != null && code !== testedCode;
+  const testsPassed = Boolean(attempt?.tests_passed && testedCode === code);
+
   const handleSubmitExplanation = async () => {
-    if (!attempt || !attempt.tests_passed || actionLockRef.current) return;
+    if (!attempt || !testsPassed || actionLockRef.current) return;
     if (!explanationText.trim()) {
       setError({ message: "Write 2–4 sentences explaining the root cause and fix first." });
       return;
@@ -414,7 +421,7 @@ export function WorkbenchClient({
   };
 
   const handleGenerateProof = async () => {
-    if (!attempt || !attempt.tests_passed || !baselinePassedAttemptId || actionLockRef.current) {
+    if (!attempt || !testsPassed || !baselinePassedAttemptId || actionLockRef.current) {
       return;
     }
 
@@ -459,6 +466,7 @@ export function WorkbenchClient({
       return;
     }
     setCode(task.starter_code);
+    setSelectedHistoryId(null);
     setConfirmReset(false);
     try {
       sessionStorage.removeItem(draftKey);
@@ -467,7 +475,6 @@ export function WorkbenchClient({
     }
   };
 
-  const testsPassed = Boolean(attempt?.tests_passed);
   const busy = hydrating || runningTests || requestingHint || submittingExplanation || creatingProof;
   const selectedHistoryIndex = selectedHistoryId
     ? taskAttempts.findIndex((item) => item.id === selectedHistoryId)
@@ -476,7 +483,7 @@ export function WorkbenchClient({
     selectedHistoryIndex > 0 ? (taskAttempts[selectedHistoryIndex] ?? null) : null;
   const displayedTestResult = inspectedHistoryAttempt
     ? extractStoredTestResult(inspectedHistoryAttempt)
-    : testResult;
+    : modified ? null : testResult;
   const displayedCodeDiff = inspectedHistoryAttempt
     ? extractStoredDiff(inspectedHistoryAttempt)
     : codeDiff;
@@ -495,6 +502,11 @@ export function WorkbenchClient({
               {task.variant_of_task_id ? "Unseen Variant" : "Baseline"}
             </StatusBadge>
             <span className="font-mono text-xs text-zinc-500">{task.stack}</span>
+            {modified && (
+              <span role="status" className="rounded bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-300">
+                Modified — rerun tests
+              </span>
+            )}
           </div>
           <h1 className="mt-2 truncate text-lg font-semibold tracking-tight text-zinc-50 sm:text-xl">
             {task.title}
@@ -840,7 +852,7 @@ export function WorkbenchClient({
               value={code}
               onChange={handleCodeChange}
               onRunShortcut={() => void handleRunTests()}
-              readOnly={runningTests}
+              readOnly={runningTests || submittingExplanation || creatingProof}
             />
           </section>
 
@@ -1013,7 +1025,9 @@ export function WorkbenchClient({
                 <AlertCircle className="h-4 w-4 shrink-0 text-zinc-500" aria-hidden="true" />
                 {inspectedHistoryAttempt
                   ? "No test run output was stored for this attempt."
-                  : "Run tests to execute your code against the isolated Node.js + SQLite suite."}
+                  : modified
+                    ? "Modified — rerun tests to see results for this code."
+                    : "Run tests to execute your code against the isolated Node.js + SQLite suite."}
               </div>
             ) : (
               <div className="space-y-4">

@@ -1,17 +1,28 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { CheckCircle2, Info, XCircle } from "lucide-react";
-import { DryRunApiError, type PublicProofCard } from "@dryrun/shared";
-import { ErrorBanner } from "@/components/error-banner";
+import { ReadRecovery } from "@/components/read-recovery";
+import { readProof } from "@/lib/public-reads";
+import { proofUrl, socialMetadata } from "@/lib/social";
 import { StatusBadge } from "@/components/status-badge";
 import { UnifiedDiffViewer } from "@/components/unified-diff-viewer";
-import { createOptionalServerApiClient } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Inspectable Proof Card",
-};
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ share_slug: string }>;
+}): Promise<Metadata> {
+  const { data: card } = await readProof((await params).share_slug);
+  if (!card) return { title: "Proof Card unavailable", robots: { index: false } };
+  const url = proofUrl(card.share_slug);
+  return socialMetadata(
+    `${card.variant.task_title} | DryRun Proof Card`,
+    `Inspect the patch and test results for ${card.concept_tag}. ${card.verification_note}`,
+    url,
+    `${url}/opengraph-image`
+  );
+}
 
 function formatDate(iso: string | null): string {
   if (!iso) return "—";
@@ -31,35 +42,8 @@ export default async function PublicProofPage({
   params: Promise<{ share_slug: string }>;
 }) {
   const { share_slug: shareSlug } = await params;
-  const api = createOptionalServerApiClient();
-  if (!api) {
-    return (
-      <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
-        <ErrorBanner
-          title="API not configured"
-          message="Set NEXT_PUBLIC_API_URL in apps/web/.env.local to load public proof cards."
-        />
-      </div>
-    );
-  }
-
-  let card: PublicProofCard;
-  try {
-    card = await api.getPublicProof(shareSlug);
-  } catch (err) {
-    if (err instanceof DryRunApiError && err.status === 404) {
-      notFound();
-    }
-    return (
-      <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
-        <ErrorBanner
-          title="Unable to load proof card"
-          code={err instanceof DryRunApiError ? err.code : undefined}
-          message={err instanceof Error ? err.message : "Backend API request failed."}
-        />
-      </div>
-    );
-  }
+  const { data: card, error } = await readProof(shareSlug);
+  if (error) return <div className="px-4 py-12"><ReadRecovery {...error} /></div>;
 
   const fb = card.variant.explanation_feedback;
 

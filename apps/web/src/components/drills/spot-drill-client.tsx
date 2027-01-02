@@ -30,7 +30,11 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
   const [selectedOptionId, setSelectedOptionId] = useState<string>("");
   const [attempt, setAttempt] = useState<AttemptResponse | null>(null);
-  const [result, setResult] = useState<SpotEvaluationResponse | null>(null);
+  const [evaluationResult, setResult] = useState<SpotEvaluationResponse | null>(null);
+  // Only display a grade for the task and answer currently visible.
+  const result = evaluationResult && evaluationResult.attempt.task_id === task.id &&
+    evaluationResult.attempt.selected_line === selectedLine &&
+    evaluationResult.attempt.selected_option_id === selectedOptionId ? evaluationResult : null;
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
 
@@ -99,6 +103,7 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
     abortRef.current = controller;
 
     setSubmitting(true);
+    setResult(null);
     setError(null);
 
     try {
@@ -106,6 +111,7 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
       let currentAttempt = attempt;
       if (!currentAttempt) {
         currentAttempt = await api.createAttempt({ task_id: task.id }, controller.signal);
+        if (controller.signal.aborted) return;
         setAttempt(currentAttempt);
       }
       const evaluation = await api.submitSpotAttempt(
@@ -116,7 +122,7 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
         },
         controller.signal
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || abortRef.current !== controller) return;
 
       setAttempt(evaluation.attempt);
       setResult(evaluation);
@@ -195,8 +201,10 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
                 <button
                   key={lineNumber}
                   type="button"
+                  disabled={submitting}
                   aria-pressed={isSelected}
                   onClick={() => {
+                    if (lockRef.current) return;
                     setSelectedLine(lineNumber);
                     setResult(null);
                     persistSelection(lineNumber, selectedOptionId);
@@ -240,8 +248,10 @@ export function SpotDrillClient({ task, isAuthenticated }: SpotDrillClientProps)
                   type="radio"
                   name="spot-root-cause"
                   value={option.id}
+                  disabled={submitting}
                   checked={isSelected}
                   onChange={() => {
+                    if (lockRef.current) return;
                     setSelectedOptionId(option.id);
                     setResult(null);
                     persistSelection(selectedLine, option.id);

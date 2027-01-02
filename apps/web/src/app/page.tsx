@@ -10,41 +10,18 @@ import {
   TerminalSquare,
   Zap,
 } from "lucide-react";
-import type { TaskPublic } from "@dryrun/shared";
-import { ErrorBanner } from "@/components/error-banner";
+import { Suspense } from "react";
+import { ReadRecovery } from "@/components/read-recovery";
 import { DifficultyBadge, StatusBadge } from "@/components/status-badge";
-import { createOptionalServerApiClient } from "@/lib/api";
+import { publicRead } from "@/lib/public-reads";
 import { getOptionalAndroidApkConfig } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
 
-async function loadCatalog(): Promise<{ tasks: TaskPublic[]; error: string | null }> {
-  const api = createOptionalServerApiClient();
-  if (!api) {
-    return {
-      tasks: [],
-      error:
-        "NEXT_PUBLIC_API_URL is not configured. Set it in apps/web/.env.local to load the live task catalog.",
-    };
-  }
-
-  try {
-    const { tasks } = await api.listTasks();
-    return { tasks, error: null };
-  } catch (err) {
-    return {
-      tasks: [],
-      error:
-        err instanceof Error
-          ? `Unable to reach the DryRun API: ${err.message}`
-          : "Unable to load tasks from the DryRun API.",
-    };
-  }
-}
-
-export default async function HomePage() {
-  const { tasks, error } = await loadCatalog();
-  const androidApk = getOptionalAndroidApkConfig();
+async function Catalog() {
+  const { data, error } = await publicRead((api) => api.listTasks());
+  if (error) return <ReadRecovery {...error} />;
+  const { tasks } = data;
   const workbenchTasks = tasks
     .filter((task) => task.mode === "workbench")
     .sort(
@@ -54,6 +31,136 @@ export default async function HomePage() {
   const drillTasks = tasks.filter((task) => task.mode === "spot-the-bug");
   const taskById = new Map(tasks.map((task) => [task.id, task]));
 
+  return (
+    <section className="space-y-10">
+      <div>
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <TerminalSquare className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            <h2 className="text-base font-semibold tracking-tight text-zinc-100">
+              Debugging Workbench (Laptop)
+            </h2>
+          </div>
+          <span className="font-mono text-xs text-zinc-500">
+            {workbenchTasks.length} {workbenchTasks.length === 1 ? "task" : "tasks"}
+          </span>
+        </div>
+
+        {workbenchTasks.length === 0 ? (
+          <div className="rounded-lg border border-line bg-surface px-5 py-8 text-sm text-zinc-400">
+            No active workbench tasks are published yet.
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {workbenchTasks.map((task) => {
+              const parentTask = task.variant_of_task_id
+                ? taskById.get(task.variant_of_task_id)
+                : undefined;
+              return (
+                <Link
+                  key={task.id}
+                  href={`/arena/${task.slug}`}
+                  className="group flex flex-col justify-between rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong hover:bg-elevated/40"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DifficultyBadge difficulty={task.difficulty} />
+                      <StatusBadge tone="zinc">{task.concept_tag}</StatusBadge>
+                      {task.variant_of_task_id ? (
+                        <StatusBadge tone="amber">
+                          <GitCompareArrows className="h-3 w-3" aria-hidden="true" />
+                          Unseen Variant
+                        </StatusBadge>
+                      ) : (
+                        <StatusBadge tone="emerald">Baseline</StatusBadge>
+                      )}
+                    </div>
+                    <h3 className="mt-3 text-base font-semibold text-zinc-100 group-hover:text-emerald-300">
+                      {task.title}
+                    </h3>
+                    <p className="mt-1.5 font-mono text-xs text-zinc-500">
+                      {task.stack} · {task.slug}
+                    </p>
+                    {parentTask ? (
+                      <p className="mt-2 text-xs text-zinc-400">
+                        Transfer check for baseline:{" "}
+                        <span className="text-zinc-200">{parentTask.title}</span>
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="mt-5 flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+                    Open Workbench
+                    <ArrowRight
+                      className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div className="mb-4 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Lightbulb className="h-4 w-4 text-amber-400" aria-hidden="true" />
+            <h2 className="text-base font-semibold tracking-tight text-zinc-100">
+              Spot-the-Bug Drills (3-Min)
+            </h2>
+          </div>
+          <span className="font-mono text-xs text-zinc-500">
+            {drillTasks.length} {drillTasks.length === 1 ? "drill" : "drills"}
+          </span>
+        </div>
+
+        {drillTasks.length === 0 ? (
+          <div className="rounded-lg border border-line bg-surface px-5 py-8 text-sm text-zinc-400">
+            No active spot-the-bug drills are published yet.
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            {drillTasks.map((task) => (
+              <Link
+                key={task.id}
+                href={`/drills/${task.slug}`}
+                className="group flex flex-col justify-between rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong hover:bg-elevated/40"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <DifficultyBadge difficulty={task.difficulty} />
+                    <StatusBadge tone="zinc">{task.concept_tag}</StatusBadge>
+                    <StatusBadge tone="zinc">
+                      <Code2 className="h-3 w-3" aria-hidden="true" />
+                      Root Cause
+                    </StatusBadge>
+                  </div>
+                  <h3 className="mt-3 text-base font-semibold text-zinc-100 group-hover:text-amber-300">
+                    {task.title}
+                  </h3>
+                  <p className="mt-1.5 font-mono text-xs text-zinc-500">
+                    {task.stack} · {task.slug}
+                  </p>
+                </div>
+                <div className="mt-5 flex items-center gap-1.5 text-xs font-medium text-amber-400">
+                  Start 3-Min Drill
+                  <ArrowRight
+                    className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export default function HomePage() {
+  const androidApk = getOptionalAndroidApkConfig();
   return (
     <div className="mx-auto max-w-7xl px-4 pb-20 pt-14 sm:px-6 sm:pt-20">
       {/* Hero */}
@@ -132,138 +239,11 @@ export default async function HomePage() {
       </section>
 
       {/* Live task catalog */}
-      <section className="mt-14 space-y-10">
-        {error ? (
-          <ErrorBanner title="Live catalog offline" message={error} />
-        ) : null}
-
-        <div>
-          <div className="mb-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <TerminalSquare className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-              <h2 className="text-base font-semibold tracking-tight text-zinc-100">
-                Debugging Workbench (Laptop)
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-zinc-500">
-              {workbenchTasks.length} {workbenchTasks.length === 1 ? "task" : "tasks"}
-            </span>
-          </div>
-
-          {workbenchTasks.length === 0 ? (
-            <div className="rounded-lg border border-line bg-surface px-5 py-8 text-sm text-zinc-400">
-              {error
-                ? "Start the FastAPI service to populate workbench tasks."
-                : "No active workbench tasks are published yet."}
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              {workbenchTasks.map((task) => {
-                const parentTask = task.variant_of_task_id
-                  ? taskById.get(task.variant_of_task_id)
-                  : undefined;
-                return (
-                  <Link
-                    key={task.id}
-                    href={`/arena/${task.slug}`}
-                    className="group flex flex-col justify-between rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong hover:bg-elevated/40"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <DifficultyBadge difficulty={task.difficulty} />
-                        <StatusBadge tone="zinc">{task.concept_tag}</StatusBadge>
-                        {task.variant_of_task_id ? (
-                          <StatusBadge tone="amber">
-                            <GitCompareArrows className="h-3 w-3" aria-hidden="true" />
-                            Unseen Variant
-                          </StatusBadge>
-                        ) : (
-                          <StatusBadge tone="emerald">Baseline</StatusBadge>
-                        )}
-                      </div>
-                      <h3 className="mt-3 text-base font-semibold text-zinc-100 group-hover:text-emerald-300">
-                        {task.title}
-                      </h3>
-                      <p className="mt-1.5 font-mono text-xs text-zinc-500">
-                        {task.stack} · {task.slug}
-                      </p>
-                      {parentTask ? (
-                        <p className="mt-2 text-xs text-zinc-400">
-                          Transfer check for baseline:{" "}
-                          <span className="text-zinc-200">{parentTask.title}</span>
-                        </p>
-                      ) : null}
-                    </div>
-                    <div className="mt-5 flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                      Open Workbench
-                      <ArrowRight
-                        className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
-                        aria-hidden="true"
-                      />
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        <div>
-          <div className="mb-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2">
-              <Lightbulb className="h-4 w-4 text-amber-400" aria-hidden="true" />
-              <h2 className="text-base font-semibold tracking-tight text-zinc-100">
-                Spot-the-Bug Drills (3-Min)
-              </h2>
-            </div>
-            <span className="font-mono text-xs text-zinc-500">
-              {drillTasks.length} {drillTasks.length === 1 ? "drill" : "drills"}
-            </span>
-          </div>
-
-          {drillTasks.length === 0 ? (
-            <div className="rounded-lg border border-line bg-surface px-5 py-8 text-sm text-zinc-400">
-              {error
-                ? "Start the FastAPI service to populate spot-the-bug drills."
-                : "No active spot-the-bug drills are published yet."}
-            </div>
-          ) : (
-            <div className="grid gap-4 md:grid-cols-2">
-              {drillTasks.map((task) => (
-                <Link
-                  key={task.id}
-                  href={`/drills/${task.slug}`}
-                  className="group flex flex-col justify-between rounded-xl border border-line bg-surface p-5 transition-colors hover:border-line-strong hover:bg-elevated/40"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <DifficultyBadge difficulty={task.difficulty} />
-                      <StatusBadge tone="zinc">{task.concept_tag}</StatusBadge>
-                      <StatusBadge tone="zinc">
-                        <Code2 className="h-3 w-3" aria-hidden="true" />
-                        Root Cause
-                      </StatusBadge>
-                    </div>
-                    <h3 className="mt-3 text-base font-semibold text-zinc-100 group-hover:text-amber-300">
-                      {task.title}
-                    </h3>
-                    <p className="mt-1.5 font-mono text-xs text-zinc-500">
-                      {task.stack} · {task.slug}
-                    </p>
-                  </div>
-                  <div className="mt-5 flex items-center gap-1.5 text-xs font-medium text-amber-400">
-                    Start 3-Min Drill
-                    <ArrowRight
-                      className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5"
-                      aria-hidden="true"
-                    />
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+      <div className="mt-14">
+        <Suspense fallback={<ReadRecovery loading />}>
+          <Catalog />
+        </Suspense>
+      </div>
 
       {/* Android companion app download */}
       <section

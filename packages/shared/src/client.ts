@@ -48,12 +48,21 @@ import {
 
 const UuidSchema = z.string().uuid();
 
+export type ApiErrorCategory = "timeout" | "cancelled" | "network" | "http" | "contract";
+
 export class DryRunApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: unknown;
 
-  constructor(status: number, code: string, message: string, details?: unknown) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: unknown,
+    readonly category: ApiErrorCategory = "http",
+    readonly retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = "DryRunApiError";
     this.status = status;
@@ -85,36 +94,50 @@ function normalizeBaseUrl(raw: string): string {
   return parsed.toString().replace(/\/+$/, "");
 }
 
-function mergeSignals(
-  callerSignal: AbortSignal | undefined,
-  timeoutMs: number
-): { signal: AbortSignal; cleanup: () => void } {
-  const controller = new AbortController();
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException("Request timed out", "TimeoutError"));
-  }, timeoutMs);
+function retryAfter(response: Response): number | undefined {
+  const raw = response.headers.get("Retry-After")?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw);
+    return Number.isSafeInteger(seconds) ? seconds : undefined;
+  }
+  if (!raw.endsWith("GMT")) return undefined;
+  const date = Date.parse(raw);
+  return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : undefined;
+}
 
-  const onCallerAbort = (): void => {
-    controller.abort(callerSignal?.reason);
-  };
-
-  if (callerSignal) {
-    if (callerSignal.aborted) {
-      controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+function decodeResponse<T>(response: Response, body: string, schema: ZodType<T>): T {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    if (response.ok) {
+      throw new DryRunApiError(
+        response.status, "INVALID_JSON", "The server returned an unreadable response.",
+        undefined, "contract"
+      );
     }
   }
 
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      if (callerSignal) {
-        callerSignal.removeEventListener("abort", onCallerAbort);
-      }
-    },
-  };
+  if (!response.ok) {
+    const error = ApiErrorSchema.safeParse(json).data?.error;
+    const wait = response.status === 429 ? retryAfter(response) : undefined;
+    const message = wait !== undefined
+      ? `Too many requests. Try again in ${wait} ${wait === 1 ? "second" : "seconds"}.`
+      : error?.message ?? `Request failed with HTTP ${response.status}.`;
+    throw new DryRunApiError(
+      response.status, error?.code ?? "HTTP_ERROR", message, error?.details, "http", wait
+    );
+  }
+
+  const validated = schema.safeParse(json);
+  if (!validated.success) {
+    throw new DryRunApiError(
+      response.status, "INVALID_RESPONSE", "Server response failed contract validation.",
+      validated.error.issues, "contract"
+    );
+  }
+  return validated.data;
 }
 
 export class DryRunApiClient {
@@ -139,92 +162,65 @@ export class DryRunApiClient {
     responseSchema: ZodType<T>,
     options: { requireAuth?: boolean; signal?: AbortSignal } = {}
   ): Promise<T> {
-    const headers = new Headers(init.headers);
-    headers.set("Accept", "application/json");
-    if (init.body !== undefined) {
-      headers.set("Content-Type", "application/json");
-    }
+    const controller = new AbortController();
+    const caller = options.signal;
+    const cancelled = new DryRunApiError(0, "CANCELLED", "Request cancelled.", undefined, "cancelled");
+    const timeout = new DryRunApiError(
+      0, "TIMEOUT", "The request timed out. Please try again.", undefined, "timeout"
+    );
+    if (caller?.aborted) throw cancelled;
 
-    if (this.getAccessToken) {
-      const token = await this.getAccessToken();
-      if (token && token.trim().length > 0) {
-        headers.set("Authorization", `Bearer ${token.trim()}`);
+    // Race the entire operation as some fetch implementations ignore abort during body reads.
+    let interrupt!: (error: DryRunApiError) => void;
+    const interrupted = new Promise<never>((_, reject) => {
+      interrupt = (error) => {
+        reject(error);
+        controller.abort();
+      };
+    });
+    const cancel = () => interrupt(cancelled);
+    const deadline = Date.now() + this.timeoutMs;
+    const timer = setTimeout(() => interrupt(timeout), this.timeoutMs);
+    caller?.addEventListener("abort", cancel, { once: true });
+
+    const execute = async (): Promise<T> => {
+      const headers = new Headers(init.headers);
+      headers.set("Accept", "application/json");
+      if (init.body !== undefined) headers.set("Content-Type", "application/json");
+
+      const token = (await this.getAccessToken?.())?.trim();
+      if (controller.signal.aborted) throw cancelled;
+      if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
       } else if (options.requireAuth) {
         throw new DryRunApiError(401, "MISSING_TOKEN", "Authentication token is required.");
       }
-    } else if (options.requireAuth) {
-      throw new DryRunApiError(
-        401,
-        "MISSING_TOKEN",
-        "No access token provider configured for authenticated request."
-      );
-    }
 
-    const { signal, cleanup } = mergeSignals(options.signal, this.timeoutMs);
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        ...init,
-        headers,
-        signal,
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        ...init, headers, signal: controller.signal,
       });
-    } finally {
-      cleanup();
-    }
+      const body = await response.text();
+      if (controller.signal.aborted) throw cancelled;
+      const result = decodeResponse(response, body, responseSchema);
+      // Synchronous JSON parsing and schema checks can delay the timer callback.
+      if (Date.now() >= deadline) throw timeout;
+      return result;
+    };
 
-    if (!response.ok) {
-      const rawText = await response.text();
-      if (rawText.length > 0) {
-        let parsedJson: unknown;
-        try {
-          parsedJson = JSON.parse(rawText);
-        } catch {
-          throw new DryRunApiError(
-            response.status,
-            "HTTP_ERROR",
-            `Request failed with HTTP ${response.status}.`
-          );
-        }
-        const apiError = ApiErrorSchema.safeParse(parsedJson);
-        if (apiError.success) {
-          throw new DryRunApiError(
-            response.status,
-            apiError.data.error.code,
-            apiError.data.error.message,
-            apiError.data.error.details
-          );
-        }
-      }
-      throw new DryRunApiError(
-        response.status,
-        "HTTP_ERROR",
-        `Request failed with HTTP ${response.status}.`
-      );
-    }
-
-    const rawBody = await response.text();
-    let jsonBody: unknown;
     try {
-      jsonBody = JSON.parse(rawBody);
-    } catch {
+      return await Promise.race([execute(), interrupted]);
+    } catch (error) {
+      if (error instanceof DryRunApiError) throw error;
+      if (error instanceof Error && error.name === "AbortError") throw cancelled;
+      if (error instanceof Error && error.name === "TimeoutError") throw timeout;
       throw new DryRunApiError(
-        response.status,
-        "INVALID_JSON",
-        "Server returned a non-JSON response for a successful request."
+        0, "NETWORK_ERROR", "Unable to connect. Check your connection and try again.",
+        undefined, "network"
       );
+    } finally {
+      clearTimeout(timer);
+      caller?.removeEventListener("abort", cancel);
     }
-
-    const validated = responseSchema.safeParse(jsonBody);
-    if (!validated.success) {
-      throw new DryRunApiError(
-        response.status,
-        "INVALID_RESPONSE",
-        "Server response failed contract validation.",
-        validated.error.issues
-      );
-    }
-
-    return validated.data;
   }
 
   async getHealth(signal?: AbortSignal): Promise<HealthResponse> {

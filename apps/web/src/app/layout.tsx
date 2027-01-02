@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { Navbar } from "@/components/navbar";
-import { getOptionalSiteUrl } from "@/lib/env";
+import { SITE, socialMetadata } from "@/lib/social";
 import { getOptionalServerSession } from "@/lib/supabase/server";
 import "./globals.css";
 
@@ -17,14 +17,13 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+const title = "DryRun — Debug Real Backend Failures";
+const description = "Practice debugging real Node.js + SQLite failures against deterministic tests, explain your fix, and prove transfer on unseen variants.";
+
 export const metadata: Metadata = {
-  metadataBase: new URL(getOptionalSiteUrl() ?? "http://localhost:3000"),
-  title: {
-    default: "DryRun — Debug Real Backend Failures",
-    template: "%s · DryRun",
-  },
-  description:
-    "Practice debugging real Node.js + SQLite failures against deterministic tests, explain your fix, and prove transfer on unseen variants.",
+  metadataBase: new URL(SITE),
+  ...socialMetadata(title, description, "/"),
+  title: { default: title, template: "%s · DryRun" },
 };
 
 export default async function RootLayout({

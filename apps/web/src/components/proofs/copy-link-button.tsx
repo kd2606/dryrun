@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { proofUrl } from "@/lib/social";
 import { Check, Copy } from "lucide-react";
 
 interface CopyLinkButtonProps {
@@ -12,16 +13,16 @@ export function CopyLinkButton({ shareSlug, disabled = false }: CopyLinkButtonPr
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
 
+  const url = proofUrl(shareSlug);
   const handleCopy = async () => {
     if (disabled) return;
     setCopyError(null);
-    const url = `${window.location.origin}/p/${shareSlug}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2_000);
     } catch {
-      setCopyError("Clipboard blocked by browser.");
+      setCopyError("Select and copy the link below.");
     }
   };
 
@@ -40,7 +41,19 @@ export function CopyLinkButton({ shareSlug, disabled = false }: CopyLinkButtonPr
         )}
         {copied ? "Copied" : "Copy Public Link"}
       </button>
-      {copyError ? <span className="text-[11px] text-rose-400">{copyError}</span> : null}
+      {copyError && !disabled ? (
+        <label className="flex flex-col gap-1 text-xs text-zinc-300">
+          {copyError}
+          <input
+            aria-label="Public proof link"
+            readOnly
+            value={url}
+            onFocus={(event) => event.currentTarget.select()}
+            onClick={(event) => event.currentTarget.select()}
+            className="w-52 rounded border border-line-strong bg-canvas p-2 font-mono"
+          />
+        </label>
+      ) : null}
     </div>
   );
 }

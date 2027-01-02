@@ -38,7 +38,11 @@ export default function DrillArenaScreen() {
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
   const [selectedOptionId, setSelectedOptionId] = useState<string>("");
   const [attempt, setAttempt] = useState<AttemptResponse | null>(null);
-  const [result, setResult] = useState<SpotEvaluationResponse | null>(null);
+  const [evaluationResult, setResult] = useState<SpotEvaluationResponse | null>(null);
+  // Only display a grade for the task and answer currently visible.
+  const result = evaluationResult && evaluationResult.attempt.task_id === task?.id &&
+    evaluationResult.attempt.selected_line === selectedLine &&
+    evaluationResult.attempt.selected_option_id === selectedOptionId ? evaluationResult : null;
 
   const [hintsOpen, setHintsOpen] = useState(false);
   const [hints, setHints] = useState<HintResponse[]>([]);
@@ -101,6 +105,7 @@ export default function DrillArenaScreen() {
     }
     const api = createMobileApiClient();
     const created = await api.createAttempt({ task_id: task.id }, signal);
+    if (signal.aborted) throw new Error("Drill closed.");
     setAttempt(created);
     setHintsUsedCount(created.hints_used_count);
     return created;
@@ -170,6 +175,7 @@ export default function DrillArenaScreen() {
     actionAbortRef.current = controller;
 
     setSubmitting(true);
+    setResult(null);
     setError(null);
 
     try {
@@ -183,7 +189,7 @@ export default function DrillArenaScreen() {
         },
         controller.signal
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || actionAbortRef.current !== controller) return;
       setAttempt(evaluation.attempt);
       setResult(evaluation);
     } catch (err) {
@@ -286,7 +292,9 @@ export default function DrillArenaScreen() {
                   return (
                     <Pressable
                       key={lineNum}
+                      disabled={submitting}
                       onPress={() => {
+                        if (lockRef.current && !requestingHint) return;
                         setSelectedLine(lineNum);
                         setResult(null);
                       }}
@@ -295,7 +303,7 @@ export default function DrillArenaScreen() {
                         { backgroundColor: lineBg, borderLeftColor },
                       ]}
                       accessibilityRole="button"
-                      accessibilityState={{ selected: isSelected }}
+                      accessibilityState={{ selected: isSelected, disabled: submitting }}
                       accessibilityLabel={`Line ${lineNum}: ${lineText}`}
                     >
                       <Text style={styles.lineNum}>{lineNum}</Text>
@@ -332,13 +340,15 @@ export default function DrillArenaScreen() {
             return (
               <Pressable
                 key={opt.id}
+                disabled={submitting}
                 onPress={() => {
+                  if (lockRef.current && !requestingHint) return;
                   setSelectedOptionId(opt.id);
                   setResult(null);
                 }}
                 style={[styles.optionCard, { borderColor, backgroundColor }]}
                 accessibilityRole="radio"
-                accessibilityState={{ selected: isSelected }}
+                accessibilityState={{ selected: isSelected, disabled: submitting }}
               >
                 <View
                   style={[
