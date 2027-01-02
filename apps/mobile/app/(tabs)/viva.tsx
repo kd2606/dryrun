@@ -14,7 +14,6 @@ import {
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  DryRunApiError,
   ExplanationFeedbackSchema,
   MAX_EXPLANATION_LENGTH,
   type AttemptResponse,
@@ -24,7 +23,9 @@ import {
 import { useAuth } from "@/components/AuthProvider";
 import { StatusBadge } from "@/components/Badge";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { createMobileApiClient } from "@/lib/api";
+import { useDraft } from "@/lib/useDraft";
+import { useRefresh } from "@/lib/useRefresh";
+import { createMobileApiClient, requestError } from "@/lib/api";
 import { getOptionalApiUrl } from "@/lib/env";
 import { COLORS, MONO_FONT } from "@/theme";
 
@@ -36,15 +37,18 @@ function extractFeedback(attempt: AttemptResponse): ExplanationFeedback | null {
 }
 
 export default function VivaScreen() {
+  const { initializing, user } = useAuth();
+  if (initializing) return <ActivityIndicator style={{ flex: 1 }} color={COLORS.emerald} />;
+  return <VivaContent key={user?.id ?? "guest"} />;
+}
+
+function VivaContent() {
   const router = useRouter();
   const { user } = useAuth();
 
   const [tasks, setTasks] = useState<TaskPublic[]>([]);
   const [attempts, setAttempts] = useState<AttemptResponse[]>([]);
   const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
-  const [explanation, setExplanation] = useState("");
-  const [feedback, setFeedback] = useState<ExplanationFeedback | null>(null);
-
   const [secondsLeft, setSecondsLeft] = useState(60);
   const [timerRunning, setTimerRunning] = useState(false);
 
@@ -58,6 +62,7 @@ export default function VivaScreen() {
 
   const loadData = useCallback(
     async (signal: AbortSignal, isRefresh = false) => {
+      if (submitLockRef.current) return;
       if (!user) {
         setAttempts([]);
         setTasks([]);
@@ -99,15 +104,12 @@ export default function VivaScreen() {
           passedWorkbench.find((a) => extractFeedback(a)?.verdict === "needs_clarity") ??
           passedWorkbench[0] ??
           null;
-        if (preferred) {
-          setSelectedAttemptId((prev) => prev ?? preferred.id);
-        }
+        setSelectedAttemptId((prev) =>
+          passedWorkbench.some((a) => a.id === prev) ? prev : preferred?.id ?? null
+        );
       } catch (err) {
         if (signal.aborted) return;
-        setError({
-          message: err instanceof Error ? err.message : "Failed to load passed attempts.",
-          code: err instanceof DryRunApiError ? err.code : undefined,
-        });
+        setError(requestError(err));
       } finally {
         if (!signal.aborted) {
           setLoading(false);
@@ -118,14 +120,12 @@ export default function VivaScreen() {
     [user]
   );
 
+  const { refresh, cancel } = useRefresh(loadData);
   useEffect(() => {
-    const controller = new AbortController();
-    void loadData(controller.signal, false);
-    return () => {
-      controller.abort();
-      activeAbortRef.current?.abort();
-    };
-  }, [loadData]);
+    refresh();
+    return cancel;
+  }, [refresh, cancel]);
+  useEffect(() => () => activeAbortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!timerRunning || secondsLeft <= 0) {
@@ -150,15 +150,16 @@ export default function VivaScreen() {
   const selectedAttempt =
     passedWorkbenchAttempts.find((a) => a.id === selectedAttemptId) ?? null;
 
-  useEffect(() => {
-    if (!selectedAttempt) {
-      setExplanation("");
-      setFeedback(null);
-      return;
-    }
-    setExplanation(selectedAttempt.explanation_text ?? "");
-    setFeedback(extractFeedback(selectedAttempt));
-  }, [selectedAttempt]);
+  const draft = useDraft(
+    user && selectedAttempt
+      ? `viva.${user.id}.${selectedAttempt.task_id}.${selectedAttempt.id}`
+      : null,
+    selectedAttempt?.explanation_text ?? ""
+  );
+  const explanation = draft.value;
+  const feedback = draft.ready && selectedAttempt && explanation === selectedAttempt.explanation_text
+    ? extractFeedback(selectedAttempt)
+    : null;
 
   const handleSubmit = async () => {
     if (!selectedAttempt || submitLockRef.current) return;
@@ -168,6 +169,8 @@ export default function VivaScreen() {
     }
 
     submitLockRef.current = true;
+    cancel();
+    setRefreshing(false);
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -188,17 +191,10 @@ export default function VivaScreen() {
       setAttempts((prev) =>
         prev.map((a) => (a.id === response.attempt.id ? response.attempt : a))
       );
-      setFeedback(response.explanation_feedback);
+      draft.save(null);
     } catch (err) {
       if (controller.signal.aborted) return;
-      if (err instanceof DryRunApiError && err.status === 401) {
-        router.push("/login");
-        return;
-      }
-      setError({
-        message: err instanceof Error ? err.message : "Failed to evaluate explanation.",
-        code: err instanceof DryRunApiError ? err.code : undefined,
-      });
+      setError(requestError(err));
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
@@ -215,7 +211,7 @@ export default function VivaScreen() {
             critique.
           </Text>
           <Pressable
-            onPress={() => router.push("/login")}
+            onPress={() => router.push({ pathname: "/login", params: { returnTo: "/viva" } })}
             style={styles.primaryButton}
             accessibilityRole="button"
           >
@@ -245,10 +241,7 @@ export default function VivaScreen() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={() => {
-                const controller = new AbortController();
-                void loadData(controller.signal, true);
-              }}
+              onRefresh={() => refresh(true)}
               tintColor={COLORS.emerald}
               colors={[COLORS.emerald]}
             />
@@ -266,10 +259,10 @@ export default function VivaScreen() {
             <ErrorBanner
               message={error.message}
               code={error.code}
-              onRetry={() => {
-                const controller = new AbortController();
-                void loadData(controller.signal, false);
-              }}
+              retryLabel={error.code === "SESSION_EXPIRED" ? "Sign In" : "Retry"}
+              onRetry={() => error.code === "SESSION_EXPIRED"
+                ? router.push({ pathname: "/login", params: { returnTo: "/viva" } })
+                : refresh()}
             />
           ) : null}
 
@@ -302,6 +295,7 @@ export default function VivaScreen() {
                   return (
                     <Pressable
                       key={att.id}
+                      disabled={submitting}
                       onPress={() => setSelectedAttemptId(att.id)}
                       style={[
                         styles.attemptItem,
@@ -338,7 +332,7 @@ export default function VivaScreen() {
                 <View>
                   <Text style={styles.timerLabel}>Optional pacing timer</Text>
                   <Text style={styles.timerValue}>
-                    0:{String(secondsLeft).padStart(2, "0")}
+                    {secondsLeft === 60 ? "1:00" : `0:${String(secondsLeft).padStart(2, "0")}`}
                   </Text>
                 </View>
                 <View style={styles.timerActions}>
@@ -371,12 +365,16 @@ export default function VivaScreen() {
                   numberOfLines={5}
                   maxLength={MAX_EXPLANATION_LENGTH}
                   value={explanation}
-                  onChangeText={setExplanation}
+                  editable={draft.ready && !submitting}
+                  onChangeText={draft.save}
                   placeholder="Describe the exact failure mode, why the starter code broke, and what mechanism in your diff fixes it..."
                   placeholderTextColor={COLORS.textMuted}
                   textAlignVertical="top"
                   style={styles.textArea}
                 />
+                {draft.failed ? (
+                  <Text style={styles.metaText}>Draft storage unavailable. Keep this screen open.</Text>
+                ) : null}
                 <View style={styles.submitRow}>
                   <Text style={styles.counter}>
                     {explanation.length} / {MAX_EXPLANATION_LENGTH}

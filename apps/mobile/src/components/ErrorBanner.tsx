@@ -5,6 +5,7 @@ interface ErrorBannerProps {
   title?: string;
   message: string;
   code?: string;
+  retryLabel?: string;
   onRetry?: () => void;
 }
 
@@ -12,6 +13,7 @@ export function ErrorBanner({
   title = "Request failed",
   message,
   code,
+  retryLabel = "Retry",
   onRetry,
 }: ErrorBannerProps) {
   return (
@@ -26,9 +28,9 @@ export function ErrorBanner({
           onPress={onRetry}
           style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
           accessibilityRole="button"
-          accessibilityLabel="Retry request"
+          accessibilityLabel={retryLabel}
         >
-          <Text style={styles.retryText}>Retry</Text>
+          <Text style={styles.retryText}>{retryLabel}</Text>
         </Pressable>
       ) : null}
     </View>

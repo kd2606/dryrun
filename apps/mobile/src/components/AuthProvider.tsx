@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import * as AuthSession from "expo-auth-session";
+import { prepareRedirect } from "@/lib/authRedirect";
 import * as WebBrowser from "expo-web-browser";
 import type { Session, User } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -18,6 +18,7 @@ interface AuthResult {
   error: string | null;
   needsEmailConfirmation?: boolean;
   cancelled?: boolean;
+  code?: string;
 }
 
 interface AuthContextValue {
@@ -26,8 +27,8 @@ interface AuthContextValue {
   session: Session | null;
   user: User | null;
   signIn: (email: string, password: string) => Promise<AuthResult>;
-  signUp: (email: string, password: string) => Promise<AuthResult>;
-  signInWithGoogle: () => Promise<AuthResult>;
+  signUp: (email: string, password: string, returnTo?: string) => Promise<AuthResult>;
+  signInWithGoogle: (returnTo?: string) => Promise<AuthResult>;
   signOut: () => Promise<AuthResult>;
 }
 
@@ -91,7 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const signUp = useCallback(
-    async (email: string, password: string): Promise<AuthResult> => {
+    async (email: string, password: string, returnTo?: string): Promise<AuthResult> => {
       if (!supabase) {
         return {
           error:
@@ -101,6 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
         password,
+        options: { emailRedirectTo: await prepareRedirect(returnTo) },
       });
       if (error) {
         return { error: error.message };
@@ -113,7 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [supabase]
   );
 
-  const signInWithGoogle = useCallback(async (): Promise<AuthResult> => {
+  const signInWithGoogle = useCallback(async (returnTo?: string): Promise<AuthResult> => {
     if (!supabase) {
       return {
         error:
@@ -121,11 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    const redirectTo = AuthSession.makeRedirectUri({
-      scheme: "dryrun",
-      path: "auth/callback",
-    });
-
+    const redirectTo = await prepareRedirect(returnTo);
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
@@ -143,45 +141,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: null, cancelled: true };
     }
 
-    let queryParams: URLSearchParams;
-    let hashParams: URLSearchParams;
-    try {
-      const parsed = new URL(result.url);
-      queryParams = parsed.searchParams;
-      const rawHash = parsed.hash.startsWith("#") ? parsed.hash.slice(1) : parsed.hash;
-      hashParams = new URLSearchParams(rawHash);
-    } catch {
-      return { error: "Received an invalid OAuth callback URL." };
+    const params = new URL(result.url).searchParams;
+    const code = params.get("code");
+    if (!code || params.has("error")) {
+      return { error: "Google sign-in could not finish. Please try again." };
     }
-
-    const oauthError =
-      queryParams.get("error_description") ??
-      hashParams.get("error_description") ??
-      queryParams.get("error") ??
-      hashParams.get("error");
-    if (oauthError) {
-      return { error: oauthError };
-    }
-
-    const code = queryParams.get("code") ?? hashParams.get("code");
-    if (code) {
-      const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
-      return { error: exchangeError ? exchangeError.message : null };
-    }
-
-    const accessToken =
-      hashParams.get("access_token") ?? queryParams.get("access_token");
-    const refreshToken =
-      hashParams.get("refresh_token") ?? queryParams.get("refresh_token");
-    if (accessToken && refreshToken) {
-      const { error: sessionError } = await supabase.auth.setSession({
-        access_token: accessToken,
-        refresh_token: refreshToken,
-      });
-      return { error: sessionError ? sessionError.message : null };
-    }
-
-    return { error: "Google sign-in completed without returning a session token." };
+    return { code, error: null };
   }, [supabase]);
 
   const signOut = useCallback(async (): Promise<AuthResult> => {

@@ -57,88 +57,81 @@ function splitByUtf8Bytes(value: string, maxBytes: number): string[] {
   return chunks.length > 0 ? chunks : [""];
 }
 
-async function deleteChunkSet(baseKey: string): Promise<void> {
-  const countKey = `${baseKey}.__chunks`;
-  const rawCount = await SecureStore.getItemAsync(countKey);
-  if (rawCount !== null) {
-    const parsedCount = Number.parseInt(rawCount, 10);
-    if (Number.isFinite(parsedCount) && parsedCount > 0) {
-      for (let i = 0; i < parsedCount; i += 1) {
-        await SecureStore.deleteItemAsync(`${baseKey}.__${i}`);
-      }
-    }
-    await SecureStore.deleteItemAsync(countKey);
-  }
-  await SecureStore.deleteItemAsync(baseKey);
+// Serialize reads, writes and removal per key, including rapid draft edits.
+const pending = new Map<string, Promise<void>>();
+
+function serial<T>(key: string, operation: (base: string) => Promise<T>): Promise<T> {
+  const base = sanitizeStoreKey(key);
+  const result = (pending.get(base) ?? Promise.resolve()).then(() => operation(base));
+  const tail = result.then(() => {}, () => {});
+  pending.set(base, tail);
+  void tail.then(() => {
+    if (pending.get(base) === tail) pending.delete(base);
+  });
+  return result;
 }
 
-/**
- * Chunked expo-secure-store adapter preventing >2048-byte Supabase session failures.
- */
+async function readSet(base: string) {
+  const raw = await SecureStore.getItemAsync(base + ".__chunks");
+  if (raw === null) return { prefix: base, count: 0 };
+  // Legacy manifests contain only the decimal chunk count.
+  const match = /^(?:([ab]):)?([1-9][0-9]*)$/.exec(raw);
+  if (!match) throw new Error("Invalid storage manifest.");
+  return { prefix: match[1] ? base + "." + match[1] : base, count: Number(match[2]) };
+}
+
+async function clearSet({ prefix, count }: { prefix: string; count: number }) {
+  if (!count) await SecureStore.deleteItemAsync(prefix);
+  for (let i = 0; i < count; i++) {
+    await SecureStore.deleteItemAsync(prefix + ".__" + i);
+  }
+}
+
 export const chunkedSecureStoreAdapter = {
-  async getItem(key: string): Promise<string | null> {
-    const baseKey = sanitizeStoreKey(key);
-    const countKey = `${baseKey}.__chunks`;
-    const rawCount = await SecureStore.getItemAsync(countKey);
-    if (rawCount !== null) {
-      const count = Number.parseInt(rawCount, 10);
-      if (!Number.isFinite(count) || count <= 0) {
-        await deleteChunkSet(baseKey);
-        return null;
-      }
+  getItem(key: string): Promise<string | null> {
+    return serial(key, async (base) => {
+      const { prefix, count } = await readSet(base);
+      if (!count) return SecureStore.getItemAsync(base);
       const parts: string[] = [];
-      for (let i = 0; i < count; i += 1) {
-        const chunk = await SecureStore.getItemAsync(`${baseKey}.__${i}`);
-        if (chunk === null) {
-          // Incomplete chunk set: clean up and treat as missing session.
-          await deleteChunkSet(baseKey);
-          return null;
-        }
-        parts.push(chunk);
+      for (let i = 0; i < count; i++) {
+        const part = await SecureStore.getItemAsync(prefix + ".__" + i);
+        if (part === null) return null;
+        parts.push(part);
       }
       return parts.join("");
-    }
-    return SecureStore.getItemAsync(baseKey);
+    });
   },
 
-  async setItem(key: string, value: string): Promise<void> {
-    const baseKey = sanitizeStoreKey(key);
-    const countKey = `${baseKey}.__chunks`;
-
-    const previousCountRaw = await SecureStore.getItemAsync(countKey);
-    const previousCount = previousCountRaw ? Number.parseInt(previousCountRaw, 10) : 0;
-
-    if (utf8ByteLength(value) <= CHUNK_BYTE_LIMIT) {
-      await SecureStore.setItemAsync(baseKey, value);
-      if (Number.isFinite(previousCount) && previousCount > 0) {
-        for (let i = 0; i < previousCount; i += 1) {
-          await SecureStore.deleteItemAsync(`${baseKey}.__${i}`);
+  setItem(key: string, value: string): Promise<void> {
+    return serial(key, async (base) => {
+      const previous = await readSet(base);
+      const slot = previous.prefix === base + ".a" ? "b" : "a";
+      const prefix = base + "." + slot;
+      const chunks = splitByUtf8Bytes(value, CHUNK_BYTE_LIMIT);
+      let count = 0;
+      try {
+        for (const chunk of chunks) {
+          await SecureStore.setItemAsync(prefix + ".__" + count, chunk);
+          count++;
         }
-        await SecureStore.deleteItemAsync(countKey);
+        // Only this final write makes the staged generation visible.
+        await SecureStore.setItemAsync(base + ".__chunks", slot + ":" + count);
+      } catch (error) {
+        await clearSet({ prefix, count }).catch(() => {});
+        throw error;
       }
-      return;
-    }
-
-    const chunks = splitByUtf8Bytes(value, CHUNK_BYTE_LIMIT);
-    await SecureStore.deleteItemAsync(baseKey);
-    for (let i = 0; i < chunks.length; i += 1) {
-      const chunk = chunks[i];
-      if (chunk !== undefined) {
-        await SecureStore.setItemAsync(`${baseKey}.__${i}`, chunk);
-      }
-    }
-    await SecureStore.setItemAsync(countKey, String(chunks.length));
-
-    if (Number.isFinite(previousCount) && previousCount > chunks.length) {
-      for (let i = chunks.length; i < previousCount; i += 1) {
-        await SecureStore.deleteItemAsync(`${baseKey}.__${i}`);
-      }
-    }
+      await clearSet(previous).catch(() => {});
+    });
   },
 
-  async removeItem(key: string): Promise<void> {
-    const baseKey = sanitizeStoreKey(key);
-    await deleteChunkSet(baseKey);
+  removeItem(key: string): Promise<void> {
+    return serial(key, async (base) => {
+      const previous = await readSet(base);
+      // Delete legacy inline data first so it cannot resurface on logout.
+      await SecureStore.deleteItemAsync(base);
+      await SecureStore.deleteItemAsync(base + ".__chunks");
+      if (previous.count) await clearSet(previous);
+    });
   },
 };
 

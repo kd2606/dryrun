@@ -22,11 +22,33 @@ import { useAuth } from "@/components/AuthProvider";
 import { DifficultyBadge, StatusBadge } from "@/components/Badge";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { ScenarioText } from "@/components/ScenarioText";
+import { useDraft } from "@/lib/useDraft";
 import { createMobileApiClient } from "@/lib/api";
 import { getOptionalApiUrl } from "@/lib/env";
 import { COLORS, MONO_FONT } from "@/theme";
 
+function readSelection(value: string, task: TaskPublic | null) {
+  if (!task || !value) return null;
+  try {
+    const { line, option } = JSON.parse(value);
+    return {
+      line: Number.isInteger(line) && line > 0 && line <= task.starter_code.split("\n").length
+        ? Number(line) : null,
+      option: task.spot_options_json?.find((item) => item.id === option)?.id ?? "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function DrillArenaScreen() {
+  const { slug } = useLocalSearchParams<{ slug: string }>();
+  const { initializing, user } = useAuth();
+  if (initializing) return <ActivityIndicator style={{ flex: 1 }} color={COLORS.emerald} />;
+  return <DrillArenaContent key={`${user?.id ?? "guest"}.${slug}`} />;
+}
+
+function DrillArenaContent() {
   const { slug } = useLocalSearchParams<{ slug: string }>();
   const router = useRouter();
   const { user } = useAuth();
@@ -35,10 +57,16 @@ export default function DrillArenaScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ message: string; code?: string } | null>(null);
 
-  const [selectedLine, setSelectedLine] = useState<number | null>(null);
-  const [selectedOptionId, setSelectedOptionId] = useState<string>("");
+  const draft = useDraft(
+    task ? `drill.${user?.id ?? "guest"}.${task.id}` : null,
+    "",
+    task && user ? `drill.guest.${task.id}` : undefined
+  );
   const [attempt, setAttempt] = useState<AttemptResponse | null>(null);
   const [evaluationResult, setResult] = useState<SpotEvaluationResponse | null>(null);
+  const saved = readSelection(draft.value, task);
+  const selectedLine = saved?.line ?? evaluationResult?.attempt.selected_line ?? null;
+  const selectedOptionId = saved?.option ?? evaluationResult?.attempt.selected_option_id ?? "";
   // Only display a grade for the task and answer currently visible.
   const result = evaluationResult && evaluationResult.attempt.task_id === task?.id &&
     evaluationResult.attempt.selected_line === selectedLine &&
@@ -113,7 +141,7 @@ export default function DrillArenaScreen() {
 
   const handleRequestHint = async () => {
     if (!user) {
-      router.push("/login");
+      router.push({ pathname: "/login", params: { returnTo: `/drill/${slug}` } });
       return;
     }
     if (!task || lockRef.current || hintsUsedCount >= 3) return;
@@ -145,7 +173,7 @@ export default function DrillArenaScreen() {
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof DryRunApiError && err.status === 401) {
-        router.push("/login");
+        router.push({ pathname: "/login", params: { returnTo: `/drill/${slug}` } });
         return;
       }
       setError({
@@ -160,7 +188,7 @@ export default function DrillArenaScreen() {
 
   const handleSubmit = async () => {
     if (!user) {
-      router.push("/login");
+      router.push({ pathname: "/login", params: { returnTo: `/drill/${slug}` } });
       return;
     }
     if (!task || lockRef.current) return;
@@ -175,6 +203,10 @@ export default function DrillArenaScreen() {
     actionAbortRef.current = controller;
 
     setSubmitting(true);
+    // A retry of a completed drill starts a fresh local draft.
+    if (evaluationResult?.attempt.tests_passed) {
+      draft.save(JSON.stringify({ line: selectedLine, option: selectedOptionId }));
+    }
     setResult(null);
     setError(null);
 
@@ -192,10 +224,11 @@ export default function DrillArenaScreen() {
       if (controller.signal.aborted || actionAbortRef.current !== controller) return;
       setAttempt(evaluation.attempt);
       setResult(evaluation);
+      if (evaluation.attempt.tests_passed) draft.save(null);
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof DryRunApiError && err.status === 401) {
-        router.push("/login");
+        router.push({ pathname: "/login", params: { returnTo: `/drill/${slug}` } });
         return;
       }
       setError({
@@ -208,7 +241,7 @@ export default function DrillArenaScreen() {
     }
   };
 
-  if (loading) {
+  if (loading || (task && !draft.ready)) {
     return (
       <SafeAreaView style={styles.safe} edges={["bottom", "left", "right"]}>
         <View style={styles.center}>
@@ -242,6 +275,7 @@ export default function DrillArenaScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={["bottom", "left", "right"]}>
       <ScrollView contentContainerStyle={styles.content}>
+        {draft.failed ? <ErrorBanner message="Unable to save your selection locally." /> : null}
         <View style={styles.card}>
           <View style={styles.badges}>
             <DifficultyBadge difficulty={task.difficulty} />
@@ -295,7 +329,7 @@ export default function DrillArenaScreen() {
                       disabled={submitting}
                       onPress={() => {
                         if (lockRef.current && !requestingHint) return;
-                        setSelectedLine(lineNum);
+                        draft.save(JSON.stringify({ line: lineNum, option: selectedOptionId }));
                         setResult(null);
                       }}
                       style={[
@@ -343,7 +377,7 @@ export default function DrillArenaScreen() {
                 disabled={submitting}
                 onPress={() => {
                   if (lockRef.current && !requestingHint) return;
-                  setSelectedOptionId(opt.id);
+                  draft.save(JSON.stringify({ line: selectedLine, option: opt.id }));
                   setResult(null);
                 }}
                 style={[styles.optionCard, { borderColor, backgroundColor }]}

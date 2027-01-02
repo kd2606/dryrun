@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/components/AuthProvider";
@@ -19,6 +19,8 @@ import { COLORS } from "@/theme";
 
 export default function LoginScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>();
   const { configured, signIn, signUp, signInWithGoogle } = useAuth();
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
@@ -45,7 +47,7 @@ export default function LoginScreen() {
     setConfirmationMessage(null);
 
     try {
-      const result = await signInWithGoogle();
+      const result = await signInWithGoogle(returnTo);
       if (result.cancelled) {
         return;
       }
@@ -53,7 +55,10 @@ export default function LoginScreen() {
         setErrorMessage(result.error);
         return;
       }
-      navigateAfterSignIn();
+      // Native linking may already have opened the callback screen.
+      if (result.code && navigation.isFocused()) {
+        router.replace({ pathname: "/auth/callback", params: { code: result.code } });
+      }
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Google sign-in failed."
@@ -84,7 +89,7 @@ export default function LoginScreen() {
       const result =
         mode === "signin"
           ? await signIn(email, password)
-          : await signUp(email, password);
+          : await signUp(email, password, returnTo);
 
       if (result.error) {
         setErrorMessage(result.error);

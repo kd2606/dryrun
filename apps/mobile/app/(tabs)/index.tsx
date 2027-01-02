@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
+  ActivityIndicator,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -7,18 +9,25 @@ import {
   Text,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { DryRunApiError, type AttemptResponse, type TaskPublic } from "@dryrun/shared";
+import { type AttemptResponse, type TaskPublic } from "@dryrun/shared";
 import { useAuth } from "@/components/AuthProvider";
 import { DifficultyBadge, StatusBadge } from "@/components/Badge";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { createMobileApiClient } from "@/lib/api";
-import { getOptionalApiUrl } from "@/lib/env";
+import { useRefresh } from "@/lib/useRefresh";
+import { createMobileApiClient, requestError } from "@/lib/api";
+import { getOptionalApiUrl, getOptionalWebUrl } from "@/lib/env";
 import { COLORS, MONO_FONT } from "@/theme";
 
 export default function DrillsScreen() {
+  const { initializing, user } = useAuth();
+  if (initializing) return <ActivityIndicator style={{ flex: 1 }} color={COLORS.emerald} />;
+  return <DrillsContent key={user?.id ?? "guest"} />;
+}
+
+function DrillsContent() {
   const router = useRouter();
   const { user } = useAuth();
 
@@ -69,13 +78,7 @@ export default function DrillsScreen() {
         }
       } catch (err) {
         if (signal.aborted) return;
-        setError({
-          message:
-            err instanceof Error
-              ? err.message
-              : "Unable to reach the DryRun API server.",
-          code: err instanceof DryRunApiError ? err.code : undefined,
-        });
+        setError(requestError(err));
       } finally {
         if (!signal.aborted) {
           setLoading(false);
@@ -86,21 +89,11 @@ export default function DrillsScreen() {
     [user]
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadData(controller.signal, false);
-    return () => controller.abort();
-  }, [loadData]);
-
-  const handleRetry = () => {
-    const controller = new AbortController();
-    void loadData(controller.signal, false);
-  };
-
-  const handleRefresh = () => {
-    const controller = new AbortController();
-    void loadData(controller.signal, true);
-  };
+  const { refresh, cancel } = useRefresh(loadData);
+  useFocusEffect(useCallback(() => {
+    refresh();
+    return cancel;
+  }, [refresh, cancel]));
 
   const passedTaskIds = new Set(
     attempts.filter((a) => a.tests_passed).map((a) => a.task_id)
@@ -131,7 +124,7 @@ export default function DrillsScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={handleRefresh}
+            onRefresh={() => refresh(true)}
             tintColor={COLORS.emerald}
             colors={[COLORS.emerald]}
           />
@@ -146,15 +139,24 @@ export default function DrillsScreen() {
 
         {error ? (
           <ErrorBanner
-            title="API unreachable"
+            title="Could not finish loading"
             message={error.message}
             code={error.code}
-            onRetry={handleRetry}
+            onRetry={() => refresh()}
           />
         ) : null}
 
         {nextRecheck ? (
-          <View style={styles.recheckBanner}>
+          <Pressable
+            accessibilityRole="link"
+            style={styles.recheckBanner}
+            onPress={() => {
+              const site = getOptionalWebUrl() ?? "https://trydryrun.vercel.app";
+              void Linking.openURL(`${site}/arena/${nextRecheck.variant.slug}`).catch(() =>
+                setError({ message: "Could not open the task in your browser." })
+              );
+            }}
+          >
             <View style={styles.recheckHeader}>
               <Ionicons name="git-compare-outline" size={16} color={COLORS.amber} />
               <Text style={styles.recheckTitle}>Unseen Transfer Recheck</Text>
@@ -167,10 +169,9 @@ export default function DrillsScreen() {
             <Text style={styles.recheckBody}>
               You passed <Text style={styles.recheckHighlight}>{nextRecheck.baseline.title}</Text>{" "}
               ({nextRecheck.variant.concept_tag}). Open{" "}
-              <Text style={styles.recheckHighlight}>{nextRecheck.variant.title}</Text> on desktop
-              web to verify transfer and unlock your proof card.
+              <Text style={styles.recheckHighlight}>{nextRecheck.variant.title}</Text> to verify transfer and unlock your proof card.
             </Text>
-          </View>
+          </Pressable>
         ) : null}
 
         {loading ? (
@@ -184,7 +185,7 @@ export default function DrillsScreen() {
             <Text style={styles.emptyTitle}>No drills loaded</Text>
             <Text style={styles.emptyBody}>
               {error
-                ? "Verify your EXPO_PUBLIC_API_URL and pull down to retry."
+                ? "Check your connection and pull down to retry."
                 : "No active spot-the-bug drills are currently available."}
             </Text>
           </View>

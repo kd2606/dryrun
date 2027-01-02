@@ -575,7 +575,8 @@ def test_rate_limiter_bounded_lru_and_429(test_settings: Settings) -> None:
     )
     assert limited_client.get("/health").status_code == 200
     assert limited_client.get("/health").status_code == 200
-    blocked = limited_client.get("/health")
+    blocked = limited_client.get("/health", headers={"Origin": "http://localhost:3000"})
+    assert blocked.headers["access-control-expose-headers"] == "Retry-After"
     assert blocked.status_code == 429
     assert blocked.json()["error"]["code"] == "RATE_LIMITED"
     assert int(blocked.headers["retry-after"]) >= 1

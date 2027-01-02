@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -14,7 +15,6 @@ import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  DryRunApiError,
   type AttemptResponse,
   type ProofRecord,
   type TaskPublic,
@@ -22,11 +22,18 @@ import {
 import { useAuth } from "@/components/AuthProvider";
 import { StatusBadge } from "@/components/Badge";
 import { ErrorBanner } from "@/components/ErrorBanner";
-import { createMobileApiClient } from "@/lib/api";
+import { useRefresh } from "@/lib/useRefresh";
+import { createMobileApiClient, requestError } from "@/lib/api";
 import { getOptionalApiUrl, getOptionalWebUrl } from "@/lib/env";
 import { COLORS, MONO_FONT } from "@/theme";
 
 export default function ProofsScreen() {
+  const { initializing, user } = useAuth();
+  if (initializing) return <ActivityIndicator style={{ flex: 1 }} color={COLORS.emerald} />;
+  return <ProofsContent key={user?.id ?? "guest"} />;
+}
+
+function ProofsContent() {
   const router = useRouter();
   const { user, signOut } = useAuth();
 
@@ -43,6 +50,7 @@ export default function ProofsScreen() {
 
   const loadData = useCallback(
     async (signal: AbortSignal, isRefresh = false) => {
+      if (lockRef.current) return;
       if (!user) {
         setTasks([]);
         setAttempts([]);
@@ -76,10 +84,7 @@ export default function ProofsScreen() {
         setProofs(proofRes.proofs);
       } catch (err) {
         if (signal.aborted) return;
-        setError({
-          message: err instanceof Error ? err.message : "Failed to load proof cards.",
-          code: err instanceof DryRunApiError ? err.code : undefined,
-        });
+        setError(requestError(err));
       } finally {
         if (!signal.aborted) {
           setLoading(false);
@@ -90,14 +95,13 @@ export default function ProofsScreen() {
     [user]
   );
 
+  const { refresh, cancel } = useRefresh(loadData);
   useEffect(() => {
-    const controller = new AbortController();
-    void loadData(controller.signal, false);
-    return () => {
-      controller.abort();
-      activeAbortRef.current?.abort();
-    };
-  }, [loadData]);
+    refresh();
+    return cancel;
+  }, [refresh, cancel]);
+  useEffect(() => () => activeAbortRef.current?.abort(), []);
+
 
   const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
 
@@ -148,6 +152,8 @@ export default function ProofsScreen() {
   ) => {
     if (lockRef.current) return;
     lockRef.current = true;
+    cancel();
+    setRefreshing(false);
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -167,10 +173,7 @@ export default function ProofsScreen() {
       setProofs((prev) => [created.proof, ...prev]);
     } catch (err) {
       if (controller.signal.aborted) return;
-      setError({
-        message: err instanceof Error ? err.message : "Failed to create proof card.",
-        code: err instanceof DryRunApiError ? err.code : undefined,
-      });
+      setError(requestError(err));
     } finally {
       lockRef.current = false;
       setMutatingId(null);
@@ -180,6 +183,8 @@ export default function ProofsScreen() {
   const handleToggleVisibility = async (proof: ProofRecord, nextPublic: boolean) => {
     if (lockRef.current) return;
     lockRef.current = true;
+    cancel();
+    setRefreshing(false);
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
@@ -197,33 +202,23 @@ export default function ProofsScreen() {
       setProofs((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) {
       if (controller.signal.aborted) return;
-      setError({
-        message: err instanceof Error ? err.message : "Failed to update visibility.",
-        code: err instanceof DryRunApiError ? err.code : undefined,
-      });
+      setError(requestError(err));
     } finally {
       lockRef.current = false;
       setMutatingId(null);
     }
   };
 
-  const handleShare = async (proof: ProofRecord) => {
-    if (!proof.is_public) return;
-    const webUrl = getOptionalWebUrl();
-    if (!webUrl) {
-      setError({
-        message: "EXPO_PUBLIC_WEB_URL is not configured; cannot build public share link.",
-      });
-      return;
-    }
+  const openProof = async (proof: ProofRecord, preview: boolean) => {
+    if (!proof.is_public || lockRef.current) return;
+    const site = getOptionalWebUrl() ?? "https://trydryrun.vercel.app";
+    const url = `${site}/p/${proof.share_slug}`;
     try {
-      await Share.share({
-        message: `${webUrl}/p/${proof.share_slug}`,
-        url: `${webUrl}/p/${proof.share_slug}`,
-      });
-    } catch (err) {
+      if (preview) await Linking.openURL(url);
+      else await Share.share({ message: url, url });
+    } catch {
       setError({
-        message: err instanceof Error ? err.message : "Share sheet failed to open.",
+        message: preview ? "Could not open the preview." : "Could not open sharing.",
       });
     }
   };
@@ -252,7 +247,7 @@ export default function ProofsScreen() {
             whenever you are ready.
           </Text>
           <Pressable
-            onPress={() => router.push("/login")}
+            onPress={() => router.push({ pathname: "/login", params: { returnTo: "/proofs" } })}
             style={styles.primaryButton}
             accessibilityRole="button"
           >
@@ -270,10 +265,7 @@ export default function ProofsScreen() {
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={() => {
-              const controller = new AbortController();
-              void loadData(controller.signal, true);
-            }}
+            onRefresh={() => refresh(true)}
             tintColor={COLORS.emerald}
             colors={[COLORS.emerald]}
           />
@@ -290,10 +282,10 @@ export default function ProofsScreen() {
           <ErrorBanner
             message={error.message}
             code={error.code}
-            onRetry={() => {
-              const controller = new AbortController();
-              void loadData(controller.signal, false);
-            }}
+            retryLabel={error.code === "SESSION_EXPIRED" ? "Sign In" : "Retry"}
+            onRetry={() => error.code === "SESSION_EXPIRED"
+              ? router.push({ pathname: "/login", params: { returnTo: "/proofs" } })
+              : refresh()}
           />
         ) : null}
 
@@ -301,6 +293,25 @@ export default function ProofsScreen() {
           <ActivityIndicator color={COLORS.emerald} style={styles.loader} />
         ) : (
           <>
+            {attempts.length > 0 ? (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Recent attempts</Text>
+                {[...attempts]
+                  .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+                  .slice(0, 3)
+                  .map((attempt) => (
+                    <View key={attempt.id}>
+                      <Text style={styles.switchLabel}>
+                        {taskById.get(attempt.task_id)?.title ?? "Archived task"}
+                      </Text>
+                      <Text style={styles.subheading}>
+                        {attempt.status === "passed" ? "Passed" : attempt.status === "failed" ? "Failed" : "In progress"}
+                        {" · "}{attempt.hints_used_count}/3 hints · {new Date(attempt.updated_at).toLocaleDateString()}
+                      </Text>
+                    </View>
+                  ))}
+              </View>
+            ) : null}
             {eligiblePairs.map((pair) => (
               <View key={pair.key} style={styles.eligibleCard}>
                 <StatusBadge label={pair.baselineTask.concept_tag} tone="emerald" />
@@ -361,8 +372,19 @@ export default function ProofsScreen() {
                     />
                   </View>
 
+                  {proof.is_public ? (
+                    <Pressable
+                      onPress={() => openProof(proof, true)}
+                      disabled={mutatingId !== null}
+                      style={styles.shareButton}
+                      accessibilityRole="link"
+                    >
+                      <Ionicons name="open-outline" size={16} color={COLORS.emerald} />
+                      <Text style={styles.shareText}>Preview Public Proof</Text>
+                    </Pressable>
+                  ) : null}
                   <Pressable
-                    onPress={() => handleShare(proof)}
+                    onPress={() => openProof(proof, false)}
                     disabled={!proof.is_public}
                     style={[
                       styles.shareButton,

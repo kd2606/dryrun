@@ -120,6 +120,7 @@ def create_app(
         allow_origins=resolved_settings.allowed_origins_list,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        expose_headers=["Retry-After"],
         allow_headers=["Authorization", "Content-Type"],
         max_age=600,
     )
