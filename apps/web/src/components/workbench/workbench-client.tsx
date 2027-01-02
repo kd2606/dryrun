@@ -187,7 +187,7 @@ export function WorkbenchClient({
       setHydrating(true);
       try {
         const api = createBrowserApiClient(getAccessToken);
-        const { attempts } = await api.listAttempts(controller.signal);
+        const { attempts } = await api.listAttempts(controller.signal, true);
         if (controller.signal.aborted) return;
 
         const matchingList = attempts.filter((a) => a.task_id === task.id);
@@ -196,6 +196,7 @@ export function WorkbenchClient({
         if (matching) {
           setAttempt(matching);
           setHintsUsedCount(matching.hints_used_count);
+          setHints(matching.unlocked_hints ?? []);
           const storedResult = extractStoredTestResult(matching);
           if (storedResult) setTestResult(storedResult);
           const storedDiff = extractStoredDiff(matching);
@@ -260,7 +261,7 @@ export function WorkbenchClient({
       redirectToLogin();
       return;
     }
-    if (actionLockRef.current) return;
+    if (hydrating || actionLockRef.current) return;
     if (!code.trim()) {
       setError({ message: "Editor cannot be empty before running tests." });
       return;
@@ -285,6 +286,12 @@ export function WorkbenchClient({
       );
       if (controller.signal.aborted) return;
 
+      if (result.attempt.id !== currentAttempt.id) {
+        setExplanationText(result.attempt.explanation_text ?? "");
+        setExplanationFeedback(extractStoredFeedback(result.attempt));
+        // Retries inherit previously released hints, with a new attempt ID.
+        setHints((prev) => prev.map((hint) => ({ ...hint, attempt_id: result.attempt.id })));
+      }
       setAttempt(result.attempt);
       setTaskAttempts((prev) => {
         const rest = prev.filter((item) => item.id !== result.attempt.id);
@@ -316,7 +323,7 @@ export function WorkbenchClient({
       return;
     }
     const nextLevelNum = hintsUsedCount + 1;
-    if (nextLevelNum > 3 || actionLockRef.current) return;
+    if (hydrating || nextLevelNum > 3 || actionLockRef.current) return;
     const nextLevel = nextLevelNum as HintLevel;
 
     actionLockRef.current = true;
@@ -461,7 +468,7 @@ export function WorkbenchClient({
   };
 
   const testsPassed = Boolean(attempt?.tests_passed);
-  const busy = runningTests || requestingHint || submittingExplanation || creatingProof;
+  const busy = hydrating || runningTests || requestingHint || submittingExplanation || creatingProof;
   const selectedHistoryIndex = selectedHistoryId
     ? taskAttempts.findIndex((item) => item.id === selectedHistoryId)
     : -1;

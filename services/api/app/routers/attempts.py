@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, status
@@ -11,7 +12,11 @@ from app.core.errors import (
     ConflictError,
     NotFoundError,
 )
-from app.core.security import AuthenticatedUser, enforce_endpoint_rate_limit, get_current_user
+from app.core.security import (
+    AuthenticatedUser,
+    enforce_endpoint_rate_limit,
+    get_current_user,
+)
 from app.repositories.task_store import TaskStore
 from app.schemas.attempts import (
     AttemptCreate,
@@ -19,6 +24,7 @@ from app.schemas.attempts import (
     AttemptResponse,
     AttemptSubmit,
     AttemptSubmitResponse,
+    AttemptWithHints,
     ExplainRequest,
     ExplainResponse,
     SpotAttemptSubmit,
@@ -47,20 +53,24 @@ def _get_runner_semaphore(request: Request) -> asyncio.Semaphore:
 @router.get("", response_model=AttemptListResponse)
 def list_attempts(
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    include_hints: bool = False,
 ) -> AttemptListResponse:
     store: TaskStore = request.app.state.task_store
-    return AttemptListResponse(attempts=store.list_attempts_for_user(user_id=current_user.id))
+    # Older mobile builds reject additional fields in their strict list schema.
+    return AttemptListResponse(
+        attempts=store.list_attempts_for_user(user_id=current_user.id, include_hints=include_hints)
+    )
 
 
-@router.get("/{attempt_id}", response_model=AttemptResponse)
+@router.get("/{attempt_id}", response_model=AttemptWithHints)
 def get_attempt(
     attempt_id: UUID,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
-) -> AttemptResponse:
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+) -> AttemptWithHints:
     store: TaskStore = request.app.state.task_store
-    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    attempt = store.get_attempt_with_hints(attempt_id=attempt_id, user_id=current_user.id)
     if attempt is None:
         raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
     return attempt
@@ -70,7 +80,7 @@ def get_attempt(
 def create_attempt(
     payload: AttemptCreate,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> AttemptResponse:
     store: TaskStore = request.app.state.task_store
     task = store.get_task_by_id(payload.task_id)
@@ -84,15 +94,17 @@ async def submit_workbench_attempt(
     attempt_id: UUID,
     payload: AttemptSubmit,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     _rate_limit: None = Depends(_limit_submit),
 ) -> AttemptSubmitResponse:
     store: TaskStore = request.app.state.task_store
-    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    attempt = await asyncio.to_thread(
+        store.get_attempt_for_user, attempt_id=attempt_id, user_id=current_user.id
+    )
     if attempt is None:
         raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
 
-    task = store.get_task_by_id(attempt.task_id)
+    task = await asyncio.to_thread(store.get_task_by_id, attempt.task_id)
     if task is None:
         raise NotFoundError("Associated task not found.", code="TASK_NOT_FOUND")
 
@@ -109,13 +121,16 @@ async def submit_workbench_attempt(
             code_submitted=payload.code_submitted,
             test_code=task.test_code,
         )
-    code_diff = compute_unified_diff(task.starter_code, payload.code_submitted)
+    code_diff = await asyncio.to_thread(
+        compute_unified_diff, task.starter_code, payload.code_submitted
+    )
 
     persisted_output = test_result.model_dump(mode="json")
     persisted_output["code_diff"] = code_diff
 
-    now = datetime.now(timezone.utc)
-    updated_attempt = store.update_code_submission(
+    now = datetime.now(UTC)
+    updated_attempt = await asyncio.to_thread(
+        store.update_code_submission,
         attempt_id=attempt.id,
         user_id=current_user.id,
         status="passed" if test_result.tests_passed else "in_progress",
@@ -139,7 +154,7 @@ def explain_attempt(
     attempt_id: UUID,
     payload: ExplainRequest,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     _rate_limit: None = Depends(_limit_ai),
 ) -> ExplainResponse:
     store: TaskStore = request.app.state.task_store
@@ -194,7 +209,7 @@ def submit_spot_attempt(
     attempt_id: UUID,
     payload: SpotAttemptSubmit,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     _rate_limit: None = Depends(_limit_submit),
 ) -> SpotEvaluationResponse:
     store: TaskStore = request.app.state.task_store
@@ -235,11 +250,13 @@ def submit_spot_attempt(
     elif line_correct:
         feedback = "You picked the right line, but re-evaluate the root-cause explanation."
     elif option_correct:
-        feedback = "Your root-cause analysis is right, but double-check which line introduces the bug."
+        feedback = (
+            "Your root-cause analysis is right, but double-check which line introduces the bug."
+        )
     else:
         feedback = "Neither the selected line nor the root cause matches yet. Trace the query execution order."
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     updated_attempt = store.update_spot_evaluation(
         attempt_id=attempt.id,
         user_id=current_user.id,
@@ -273,84 +290,44 @@ def request_hint(
     attempt_id: UUID,
     payload: HintRequest,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     _rate_limit: None = Depends(_limit_ai),
 ) -> HintResponse:
     store: TaskStore = request.app.state.task_store
     ai_evaluator: AiEvaluator = request.app.state.ai_evaluator
 
-    attempt = store.get_attempt_for_user(attempt_id=attempt_id, user_id=current_user.id)
+    attempt = store.get_attempt_with_hints(attempt_id=attempt_id, user_id=current_user.id)
     if attempt is None:
         raise NotFoundError("Attempt not found.", code="ATTEMPT_NOT_FOUND")
 
-    task = store.get_task_by_id(attempt.task_id)
-    if task is None:
-        raise NotFoundError("Associated task not found.", code="TASK_NOT_FOUND")
+    level = payload.hint_level
+    logs = attempt.unlocked_hints
+    for log in logs:
+        if log.hint_level == level:
+            return log
 
-    existing_logs = store.get_hint_logs_for_attempt(
-        attempt_id=attempt.id, user_id=current_user.id
-    )
-    by_level = {log.hint_level: log for log in existing_logs}
-    requested_level = payload.hint_level
-    base_hint = task.hints_json[requested_level - 1]
-
-    # Idempotent replay if the hint level was already unlocked for this attempt.
-    if requested_level in by_level:
-        unlocked = by_level[requested_level]
-        hint_text, hint_source = ai_evaluator.adapt_hint_with_source(
-            task_title=task.title,
-            scenario_md=task.scenario_md,
-            hint_level=requested_level,
-            base_hint=base_hint,
-            current_code=payload.current_code,
-        )
-        return HintResponse(
-            attempt_id=attempt.id,
-            hint_level=requested_level,
-            hint_text=hint_text,
-            hint_source=hint_source,
-            hints_used_count=max(by_level.keys()),
-            requested_at=unlocked.requested_at,
-        )
-
-    expected_next = max(by_level.keys(), default=0) + 1
-    if requested_level != expected_next:
+    expected_next = max((log.hint_level for log in logs), default=0) + 1
+    if level != expected_next:
         raise ConflictError(
             f"Hints must be requested sequentially. Request hint level {expected_next} next.",
             code="HINT_SEQUENCE_VIOLATION",
         )
 
-    try:
-        logged = store.record_hint_log(
-            attempt_id=attempt.id,
-            user_id=current_user.id,
-            hint_level=requested_level,
-            new_hints_used_count=requested_level,
-        )
-    except ConflictError:
-        refreshed = {
-            log.hint_level: log
-            for log in store.get_hint_logs_for_attempt(
-                attempt_id=attempt.id, user_id=current_user.id
-            )
-        }
-        if requested_level in refreshed:
-            logged = refreshed[requested_level]
-        else:
-            raise
-
-    hint_text, hint_source = ai_evaluator.adapt_hint_with_source(
+    task = store.get_task_by_id(attempt.task_id)
+    if task is None:
+        raise NotFoundError("Associated task not found.", code="TASK_NOT_FOUND")
+    text, source = ai_evaluator.adapt_hint_with_source(
         task_title=task.title,
         scenario_md=task.scenario_md,
-        hint_level=requested_level,
-        base_hint=base_hint,
+        hint_level=level,
+        base_hint=task.hints_json[level - 1],
         current_code=payload.current_code,
     )
-    return HintResponse(
+    # The repository returns the winning release even for simultaneous requests.
+    return store.record_hint_log(
         attempt_id=attempt.id,
-        hint_level=requested_level,
-        hint_text=hint_text,
-        hint_source=hint_source,
-        hints_used_count=requested_level,
-        requested_at=logged.requested_at,
+        user_id=current_user.id,
+        hint_level=level,
+        hint_text=text,
+        hint_source=source,
     )

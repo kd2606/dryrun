@@ -8,9 +8,7 @@ from pydantic import Field
 from app.schemas.attempts import ExplanationFeedback, TestRunResult
 from app.schemas.common import SLUG_PATTERN, StrictModel
 
-PROOF_VERIFICATION_NOTE = (
-    "Automated test execution and AI explanation check; external assistance was not monitored."
-)
+PROOF_VERIFICATION_NOTE = "Automated tests ran. The variant explanation received a deterministic fallback review. External assistance was not monitored."
 
 
 class ProofRecord(StrictModel):
@@ -52,11 +50,34 @@ class ProofVariantSummary(ProofAttemptSummary):
     explanation_feedback: ExplanationFeedback | None = None
 
 
+class ProofEvidence(StrictModel):
+    # Keep both full summaries internally. Only the variant patch is public.
+    baseline: ProofVariantSummary
+    variant: ProofVariantSummary
+
+    @property
+    def verification_note(self) -> str:
+        review = self.variant.explanation_feedback
+        if not (self.variant.explanation_text or "").strip():
+            message = "No variant explanation was submitted."
+        elif review is None:
+            message = "The variant explanation has no recorded review."
+        elif review.evaluation_method == "automated_ai":
+            message = "AI reviewed the variant explanation."
+        else:
+            return PROOF_VERIFICATION_NOTE
+        return f"Automated tests ran. {message} External assistance was not monitored."
+
+
+class StoredProof(ProofRecord):
+    evidence_snapshot: ProofEvidence
+
+
 class ProofCardResponse(StrictModel):
     proof: ProofRecord
     baseline: ProofAttemptSummary
     variant: ProofVariantSummary
-    verification_note: str = PROOF_VERIFICATION_NOTE
+    verification_note: str
 
 
 class PublicProofCard(StrictModel):
@@ -65,4 +86,4 @@ class PublicProofCard(StrictModel):
     created_at: datetime
     baseline: ProofAttemptSummary
     variant: ProofVariantSummary
-    verification_note: str = PROOF_VERIFICATION_NOTE
+    verification_note: str

@@ -75,7 +75,7 @@ export default async function PublicProofPage({
           Debugging Transfer Proof
         </h1>
         <p className="mt-1.5 text-xs text-zinc-400">
-          Published artifact generated {formatDate(card.created_at)}
+          Evidence captured {formatDate(card.created_at)}
         </p>
       </header>
 
@@ -151,17 +151,17 @@ export default async function PublicProofPage({
       {/* Explanation & feedback */}
       <section className="mb-6 rounded-xl border border-line bg-surface p-5">
         <h2 className="mb-3 text-sm font-semibold text-zinc-100">
-          Student Explanation &amp; Review
+          Variant Explanation &amp; Review
         </h2>
         {card.variant.explanation_text ? (
           <blockquote className="rounded-lg border border-line bg-canvas p-4 text-sm leading-relaxed text-zinc-200">
             {card.variant.explanation_text}
           </blockquote>
         ) : (
-          <p className="text-xs text-zinc-400">No explanation was submitted for this attempt.</p>
+          <p className="text-xs text-zinc-400">No variant explanation was submitted.</p>
         )}
 
-        {fb ? (
+        {fb && card.variant.explanation_text ? (
           <div className="mt-4 rounded-lg border border-line bg-canvas p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <StatusBadge tone={fb.verdict === "solid" ? "emerald" : "amber"}>
@@ -169,8 +169,8 @@ export default async function PublicProofPage({
               </StatusBadge>
               <span className="font-mono text-[11px] text-zinc-500">
                 {fb.evaluation_method === "automated_ai"
-                  ? "Automated AI"
-                  : "Deterministic Fallback"}
+                  ? "AI review"
+                  : "Deterministic fallback review"}
               </span>
             </div>
             <div className="mt-3 flex flex-wrap gap-4">

@@ -7,7 +7,7 @@ export const MAX_EXPLANATION_LENGTH = 2_000;
 export const MAX_OPTION_ID_LENGTH = 80;
 export const MAX_LINE_NUMBER = 10_000;
 export const PROOF_VERIFICATION_NOTE =
-  "Automated test execution and AI explanation check; external assistance was not monitored." as const;
+  "Automated tests ran. The variant explanation received a deterministic fallback review. External assistance was not monitored." as const;
 
 export const StackSchema = z.enum(["node-sql", "java-sql"]);
 export type Stack = z.infer<typeof StackSchema>;
@@ -143,6 +143,18 @@ export const SpotAttemptSubmitSchema = z
   .strict();
 export type SpotAttemptSubmit = z.infer<typeof SpotAttemptSubmitSchema>;
 
+export const HintResponseSchema = z
+  .object({
+    attempt_id: z.string().uuid(),
+    hint_level: HintLevelSchema,
+    hint_text: z.string().min(1),
+    hint_source: HintSourceSchema,
+    hints_used_count: z.number().int().min(1).max(3),
+    requested_at: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type HintResponse = z.infer<typeof HintResponseSchema>;
+
 export const AttemptResponseSchema = z
   .object({
     id: z.string().uuid(),
@@ -155,6 +167,7 @@ export const AttemptResponseSchema = z
     test_output_json: z.record(z.string(), z.unknown()).nullable(),
     tests_passed: z.boolean(),
     hints_used_count: z.number().int().min(0).max(3),
+    unlocked_hints: z.array(HintResponseSchema).max(3).optional(),
     explanation_text: z.string().max(MAX_EXPLANATION_LENGTH).nullable(),
     explanation_feedback_json: z.record(z.string(), z.unknown()).nullable(),
     started_at: z.string().datetime({ offset: true }),
@@ -207,18 +220,6 @@ export const HintRequestSchema = z
   })
   .strict();
 export type HintRequest = z.infer<typeof HintRequestSchema>;
-
-export const HintResponseSchema = z
-  .object({
-    attempt_id: z.string().uuid(),
-    hint_level: HintLevelSchema,
-    hint_text: z.string().min(1),
-    hint_source: HintSourceSchema,
-    hints_used_count: z.number().int().min(1).max(3),
-    requested_at: z.string().datetime({ offset: true }),
-  })
-  .strict();
-export type HintResponse = z.infer<typeof HintResponseSchema>;
 
 export const ProofRecordSchema = z
   .object({

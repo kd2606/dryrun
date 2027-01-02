@@ -254,8 +254,9 @@ export class DryRunApiClient {
     );
   }
 
-  async listAttempts(signal?: AbortSignal): Promise<AttemptListResponse> {
-    return this.request("/v1/attempts", { method: "GET" }, AttemptListResponseSchema, {
+  async listAttempts(signal?: AbortSignal, includeHints = false): Promise<AttemptListResponse> {
+    const path = includeHints ? "/v1/attempts?include_hints=true" : "/v1/attempts";
+    return this.request(path, { method: "GET" }, AttemptListResponseSchema, {
       requireAuth: true,
       signal,
     });

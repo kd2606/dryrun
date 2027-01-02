@@ -15,15 +15,15 @@ from app.repositories.task_store import TaskStore
 from app.schemas.attempts import AttemptResponse, ExplanationFeedback, TestRunResult
 from app.schemas.common import SLUG_PATTERN
 from app.schemas.proofs import (
-    PROOF_VERIFICATION_NOTE,
-    ProofAttemptSummary,
     ProofCardResponse,
     ProofCreateRequest,
+    ProofEvidence,
     ProofListResponse,
     ProofRecord,
     ProofVariantSummary,
     ProofVisibilityUpdate,
     PublicProofCard,
+    StoredProof,
 )
 from app.services.runner import compute_unified_diff
 
@@ -69,32 +69,28 @@ def _extract_code_diff(task: TaskInternal, attempt: AttemptResponse) -> str:
     return ""
 
 
-def _build_summaries(
-    *,
-    baseline_task: TaskInternal,
-    baseline_attempt: AttemptResponse,
-    variant_task: TaskInternal,
-    variant_attempt: AttemptResponse,
-) -> tuple[ProofAttemptSummary, ProofVariantSummary]:
-    baseline_summary = ProofAttemptSummary(
-        task_slug=baseline_task.slug,
-        task_title=baseline_task.title,
-        tests_passed=baseline_attempt.tests_passed,
-        hints_used_count=baseline_attempt.hints_used_count,
-        completed_at=baseline_attempt.completed_at,
+def _snapshot(task: TaskInternal, attempt: AttemptResponse) -> ProofVariantSummary:
+    return ProofVariantSummary(
+        task_slug=task.slug,
+        task_title=task.title,
+        tests_passed=attempt.tests_passed,
+        hints_used_count=attempt.hints_used_count,
+        completed_at=attempt.completed_at,
+        code_diff=_extract_code_diff(task, attempt),
+        test_summary=_extract_test_summary(attempt),
+        explanation_text=attempt.explanation_text,
+        explanation_feedback=_extract_explanation_feedback(attempt),
     )
-    variant_summary = ProofVariantSummary(
-        task_slug=variant_task.slug,
-        task_title=variant_task.title,
-        tests_passed=variant_attempt.tests_passed,
-        hints_used_count=variant_attempt.hints_used_count,
-        completed_at=variant_attempt.completed_at,
-        code_diff=_extract_code_diff(variant_task, variant_attempt),
-        test_summary=_extract_test_summary(variant_attempt),
-        explanation_text=variant_attempt.explanation_text,
-        explanation_feedback=_extract_explanation_feedback(variant_attempt),
+
+
+def _card(proof: StoredProof) -> ProofCardResponse:
+    evidence = proof.evidence_snapshot
+    return ProofCardResponse(
+        proof=proof,
+        baseline=evidence.baseline,
+        variant=evidence.variant,
+        verification_note=evidence.verification_note,
     )
-    return baseline_summary, variant_summary
 
 
 @router.get("/public/{share_slug}", response_model=PublicProofCard)
@@ -107,36 +103,21 @@ def get_public_proof(
     if proof is None:
         raise NotFoundError("Proof record not found.", code="PROOF_NOT_FOUND")
 
-    baseline_attempt = store.get_attempt_by_id(attempt_id=proof.baseline_attempt_id)
-    variant_attempt = store.get_attempt_by_id(attempt_id=proof.variant_attempt_id)
-    if baseline_attempt is None or variant_attempt is None:
-        raise NotFoundError("Proof record not found.", code="PROOF_NOT_FOUND")
-
-    baseline_task = store.get_task_by_id(baseline_attempt.task_id)
-    variant_task = store.get_task_by_id(variant_attempt.task_id)
-    if baseline_task is None or variant_task is None:
-        raise NotFoundError("Proof record not found.", code="PROOF_NOT_FOUND")
-
-    baseline_summary, variant_summary = _build_summaries(
-        baseline_task=baseline_task,
-        baseline_attempt=baseline_attempt,
-        variant_task=variant_task,
-        variant_attempt=variant_attempt,
-    )
+    evidence = proof.evidence_snapshot
     return PublicProofCard(
         share_slug=proof.share_slug,
         concept_tag=proof.concept_tag,
         created_at=proof.created_at,
-        baseline=baseline_summary,
-        variant=variant_summary,
-        verification_note=PROOF_VERIFICATION_NOTE,
+        baseline=evidence.baseline,
+        variant=evidence.variant,
+        verification_note=evidence.verification_note,
     )
 
 
 @router.get("", response_model=ProofListResponse)
 def list_proofs(
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ProofListResponse:
     store: TaskStore = request.app.state.task_store
     return ProofListResponse(proofs=store.list_proof_records_for_user(user_id=current_user.id))
@@ -146,7 +127,7 @@ def list_proofs(
 def create_proof(
     payload: ProofCreateRequest,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ProofCardResponse:
     if payload.baseline_attempt_id == payload.variant_attempt_id:
         raise BadRequestError(
@@ -155,6 +136,14 @@ def create_proof(
         )
 
     store: TaskStore = request.app.state.task_store
+    existing = store.get_proof_by_pair(
+        user_id=current_user.id,
+        baseline_attempt_id=payload.baseline_attempt_id,
+        variant_attempt_id=payload.variant_attempt_id,
+    )
+    if existing:
+        return _card(existing)
+
     baseline_attempt = store.get_attempt_for_user(
         attempt_id=payload.baseline_attempt_id, user_id=current_user.id
     )
@@ -188,21 +177,12 @@ def create_proof(
         baseline_attempt_id=baseline_attempt.id,
         variant_attempt_id=variant_attempt.id,
         share_slug=share_slug,
-        is_public=False,
+        evidence_snapshot=ProofEvidence(
+            baseline=_snapshot(baseline_task, baseline_attempt),
+            variant=_snapshot(variant_task, variant_attempt),
+        ),
     )
-
-    baseline_summary, variant_summary = _build_summaries(
-        baseline_task=baseline_task,
-        baseline_attempt=baseline_attempt,
-        variant_task=variant_task,
-        variant_attempt=variant_attempt,
-    )
-    return ProofCardResponse(
-        proof=proof,
-        baseline=baseline_summary,
-        variant=variant_summary,
-        verification_note=PROOF_VERIFICATION_NOTE,
-    )
+    return _card(proof)
 
 
 @router.patch("/{proof_id}/visibility", response_model=ProofRecord)
@@ -210,7 +190,7 @@ def update_proof_visibility(
     proof_id: UUID,
     payload: ProofVisibilityUpdate,
     request: Request,
-    current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> ProofRecord:
     store: TaskStore = request.app.state.task_store
     updated = store.update_proof_visibility(

@@ -2,30 +2,22 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Protocol
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any, Protocol, TypeVar
 from uuid import UUID, uuid4
 
 import httpx
+from pydantic import TypeAdapter
 
 from app.core.errors import ConflictError, ExternalServiceError
 from app.repositories.seed_data import TaskInternal, build_seed_tasks
-from app.schemas.attempts import AttemptResponse
+from app.schemas.attempts import AttemptResponse, AttemptWithHints
 from app.schemas.common import AttemptStatus, Stack, TaskMode
-from app.schemas.proofs import ProofRecord
-from app.schemas.tasks import SpotOption
+from app.schemas.hints import HintResponse, HintSource
+from app.schemas.proofs import ProofEvidence, ProofRecord, StoredProof
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class HintLogRecord:
-    id: UUID
-    attempt_id: UUID
-    user_id: UUID
-    hint_level: int
-    requested_at: datetime
 
 
 class TaskStore(Protocol):
@@ -42,13 +34,17 @@ class TaskStore(Protocol):
 
     def create_attempt(self, *, user_id: UUID, task_id: UUID) -> AttemptResponse: ...
 
-    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]: ...
+    def list_attempts_for_user(
+        self, *, user_id: UUID, include_hints: bool = False
+    ) -> list[AttemptResponse]: ...
 
     def get_attempt_for_user(
         self, *, attempt_id: UUID, user_id: UUID
     ) -> AttemptResponse | None: ...
 
-    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None: ...
+    def get_attempt_with_hints(
+        self, *, attempt_id: UUID, user_id: UUID
+    ) -> AttemptWithHints | None: ...
 
     def update_code_submission(
         self,
@@ -85,18 +81,19 @@ class TaskStore(Protocol):
         completed_at: datetime,
     ) -> AttemptResponse | None: ...
 
-    def get_hint_logs_for_attempt(
-        self, *, attempt_id: UUID, user_id: UUID
-    ) -> list[HintLogRecord]: ...
-
     def record_hint_log(
         self,
         *,
         attempt_id: UUID,
         user_id: UUID,
         hint_level: int,
-        new_hints_used_count: int,
-    ) -> HintLogRecord: ...
+        hint_text: str,
+        hint_source: HintSource,
+    ) -> HintResponse: ...
+
+    def get_proof_by_pair(
+        self, *, user_id: UUID, baseline_attempt_id: UUID, variant_attempt_id: UUID
+    ) -> StoredProof | None: ...
 
     def create_proof_record(
         self,
@@ -106,20 +103,18 @@ class TaskStore(Protocol):
         baseline_attempt_id: UUID,
         variant_attempt_id: UUID,
         share_slug: str,
-        is_public: bool = False,
-    ) -> ProofRecord: ...
+        evidence_snapshot: ProofEvidence,
+    ) -> StoredProof: ...
 
     def list_proof_records_for_user(self, *, user_id: UUID) -> list[ProofRecord]: ...
 
-    def get_proof_record_for_user(
-        self, *, proof_id: UUID, user_id: UUID
-    ) -> ProofRecord | None: ...
+    def get_proof_record_for_user(self, *, proof_id: UUID, user_id: UUID) -> ProofRecord | None: ...
 
     def update_proof_visibility(
         self, *, proof_id: UUID, user_id: UUID, is_public: bool
     ) -> ProofRecord | None: ...
 
-    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None: ...
+    def get_public_proof_by_slug(self, *, share_slug: str) -> StoredProof | None: ...
 
 
 class InMemoryTaskStore:
@@ -127,12 +122,12 @@ class InMemoryTaskStore:
 
     def __init__(self, tasks: tuple[TaskInternal, ...] | None = None) -> None:
         seed = tasks if tasks is not None else build_seed_tasks()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._tasks_by_id: dict[UUID, TaskInternal] = {t.id: t for t in seed}
         self._tasks_by_slug: dict[str, TaskInternal] = {t.slug: t for t in seed}
         self._attempts: dict[UUID, AttemptResponse] = {}
-        self._hint_logs: dict[tuple[UUID, int], HintLogRecord] = {}
-        self._proofs: dict[UUID, ProofRecord] = {}
+        self._hint_logs: dict[tuple[UUID, int], HintResponse] = {}
+        self._proofs: dict[UUID, StoredProof] = {}
 
     def list_active_tasks(
         self,
@@ -161,7 +156,7 @@ class InMemoryTaskStore:
             return task if task and task.is_active else None
 
     def create_attempt(self, *, user_id: UUID, task_id: UUID) -> AttemptResponse:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         attempt = AttemptResponse(
             id=uuid4(),
             user_id=user_id,
@@ -184,23 +179,71 @@ class InMemoryTaskStore:
             self._attempts[attempt.id] = attempt
         return attempt
 
-    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]:
+    def list_attempts_for_user(
+        self, *, user_id: UUID, include_hints: bool = False
+    ) -> list[AttemptResponse]:
         with self._lock:
             rows = [a for a in self._attempts.values() if a.user_id == user_id]
+            if include_hints:
+                rows = [
+                    AttemptWithHints(
+                        **a.model_dump(),
+                        unlocked_hints=self.get_hint_logs_for_attempt(
+                            attempt_id=a.id, user_id=user_id
+                        ),
+                    )
+                    for a in rows
+                ]
         return sorted(rows, key=lambda a: (a.created_at, str(a.id)), reverse=True)
 
-    def get_attempt_for_user(
-        self, *, attempt_id: UUID, user_id: UUID
-    ) -> AttemptResponse | None:
+    def get_attempt_for_user(self, *, attempt_id: UUID, user_id: UUID) -> AttemptResponse | None:
         with self._lock:
             attempt = self._attempts.get(attempt_id)
             if attempt is None or attempt.user_id != user_id:
                 return None
             return attempt
 
-    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None:
+    def get_attempt_with_hints(self, *, attempt_id: UUID, user_id: UUID) -> AttemptWithHints | None:
         with self._lock:
-            return self._attempts.get(attempt_id)
+            attempt = self.get_attempt_for_user(attempt_id=attempt_id, user_id=user_id)
+            if attempt is None:
+                return None
+            return AttemptWithHints(
+                **attempt.model_dump(),
+                unlocked_hints=self.get_hint_logs_for_attempt(
+                    attempt_id=attempt_id, user_id=user_id
+                ),
+            )
+
+    def _submission_target(
+        self, attempt_id: UUID, user_id: UUID, completed_at: datetime | None
+    ) -> AttemptResponse | None:
+        # Called inside the write lock, after grading. Recheck the latest state.
+        attempt = self.get_attempt_for_user(attempt_id=attempt_id, user_id=user_id)
+        if attempt is None:
+            return None
+        if (
+            attempt.completed_at
+            or attempt.tests_passed
+            or attempt.status == "passed"
+            or any(
+                attempt_id in (p.baseline_attempt_id, p.variant_attempt_id)
+                for p in self._proofs.values()
+            )
+        ):
+            fresh = self.create_attempt(user_id=user_id, task_id=attempt.task_id)
+            # A retry retains previously released help, never a previous review.
+            for hint in self.get_hint_logs_for_attempt(attempt_id=attempt_id, user_id=user_id):
+                self._hint_logs[fresh.id, hint.hint_level] = hint.model_copy(
+                    update={"attempt_id": fresh.id}
+                )
+            return fresh.model_copy(
+                update={
+                    "hints_used_count": attempt.hints_used_count,
+                    "started_at": completed_at or fresh.started_at,
+                }
+            )
+        return attempt
 
     def update_code_submission(
         self,
@@ -213,22 +256,24 @@ class InMemoryTaskStore:
         tests_passed: bool,
         completed_at: datetime | None,
     ) -> AttemptResponse | None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with self._lock:
-            existing = self._attempts.get(attempt_id)
+            existing = self._submission_target(attempt_id, user_id, completed_at)
             if existing is None or existing.user_id != user_id:
                 return None
             updated = existing.model_copy(
                 update={
                     "status": status,
+                    "explanation_feedback_json": None,
                     "code_submitted": code_submitted,
+                    "explanation_text": None,
                     "test_output_json": test_output_json,
                     "tests_passed": tests_passed,
                     "completed_at": completed_at,
                     "updated_at": now,
                 }
             )
-            self._attempts[attempt_id] = updated
+            self._attempts[existing.id] = updated
             return updated
 
     def update_explanation(
@@ -239,7 +284,7 @@ class InMemoryTaskStore:
         explanation_text: str,
         explanation_feedback_json: dict[str, Any],
     ) -> AttemptResponse | None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with self._lock:
             existing = self._attempts.get(attempt_id)
             if existing is None or existing.user_id != user_id:
@@ -268,34 +313,35 @@ class InMemoryTaskStore:
         completed_at: datetime,
     ) -> AttemptResponse | None:
         with self._lock:
-            existing = self._attempts.get(attempt_id)
+            existing = self._submission_target(attempt_id, user_id, completed_at)
             if existing is None or existing.user_id != user_id:
                 return None
             updated = existing.model_copy(
                 update={
                     "status": status,
+                    "explanation_feedback_json": None,
                     "selected_line": selected_line,
                     "selected_option_id": selected_option_id,
                     "explanation_text": explanation_text,
                     "test_output_json": test_output_json,
                     "tests_passed": tests_passed,
                     "completed_at": completed_at,
-                    "updated_at": completed_at,
+                    "updated_at": datetime.now(UTC),
                 }
             )
-            self._attempts[attempt_id] = updated
+            self._attempts[existing.id] = updated
             return updated
 
-    def get_hint_logs_for_attempt(
-        self, *, attempt_id: UUID, user_id: UUID
-    ) -> list[HintLogRecord]:
+    def get_hint_logs_for_attempt(self, *, attempt_id: UUID, user_id: UUID) -> list[HintResponse]:
         with self._lock:
-            logs = [
-                record
-                for (att_id, _level), record in self._hint_logs.items()
-                if att_id == attempt_id and record.user_id == user_id
+            attempt = self.get_attempt_for_user(attempt_id=attempt_id, user_id=user_id)
+            if not attempt:
+                return []
+            return [
+                hint.model_copy(update={"hints_used_count": attempt.hints_used_count})
+                for level in (1, 2, 3)
+                if (hint := self._hint_logs.get((attempt_id, level))) is not None
             ]
-        return sorted(logs, key=lambda r: r.hint_level)
 
     def record_hint_log(
         self,
@@ -303,34 +349,49 @@ class InMemoryTaskStore:
         attempt_id: UUID,
         user_id: UUID,
         hint_level: int,
-        new_hints_used_count: int,
-    ) -> HintLogRecord:
-        now = datetime.now(timezone.utc)
+        hint_text: str,
+        hint_source: HintSource,
+    ) -> HintResponse:
+        now = datetime.now(UTC)
         key = (attempt_id, hint_level)
         with self._lock:
-            if key in self._hint_logs:
-                raise ConflictError(
-                    "Hint level has already been logged for this attempt.",
-                    code="HINT_ALREADY_LOGGED",
-                )
-            existing_attempt = self._attempts.get(attempt_id)
-            if existing_attempt is None or existing_attempt.user_id != user_id:
+            attempt = self.get_attempt_for_user(attempt_id=attempt_id, user_id=user_id)
+            if attempt is None:
                 raise ConflictError("Attempt not accessible.", code="ATTEMPT_NOT_FOUND")
-            record = HintLogRecord(
-                id=uuid4(),
+            if key in self._hint_logs:
+                return self._hint_logs[key].model_copy(
+                    update={"hints_used_count": attempt.hints_used_count}
+                )
+            if hint_level != attempt.hints_used_count + 1:
+                raise ConflictError("Request hints in order.", code="HINT_SEQUENCE_VIOLATION")
+            record = HintResponse(
                 attempt_id=attempt_id,
-                user_id=user_id,
                 hint_level=hint_level,
                 requested_at=now,
+                hint_text=hint_text,
+                hint_source=hint_source,
+                hints_used_count=hint_level,
             )
             self._hint_logs[key] = record
-            self._attempts[attempt_id] = existing_attempt.model_copy(
-                update={
-                    "hints_used_count": max(existing_attempt.hints_used_count, new_hints_used_count),
-                    "updated_at": now,
-                }
+            self._attempts[attempt_id] = attempt.model_copy(
+                update={"hints_used_count": hint_level, "updated_at": now}
             )
             return record
+
+    def get_proof_by_pair(
+        self, *, user_id: UUID, baseline_attempt_id: UUID, variant_attempt_id: UUID
+    ) -> StoredProof | None:
+        with self._lock:
+            return next(
+                (
+                    p
+                    for p in self._proofs.values()
+                    if p.user_id == user_id
+                    and p.baseline_attempt_id == baseline_attempt_id
+                    and p.variant_attempt_id == variant_attempt_id
+                ),
+                None,
+            )
 
     def create_proof_record(
         self,
@@ -340,20 +401,28 @@ class InMemoryTaskStore:
         baseline_attempt_id: UUID,
         variant_attempt_id: UUID,
         share_slug: str,
-        is_public: bool = False,
-    ) -> ProofRecord:
-        now = datetime.now(timezone.utc)
+        evidence_snapshot: ProofEvidence,
+    ) -> StoredProof:
+        now = datetime.now(UTC)
         with self._lock:
+            existing = self.get_proof_by_pair(
+                user_id=user_id,
+                baseline_attempt_id=baseline_attempt_id,
+                variant_attempt_id=variant_attempt_id,
+            )
+            if existing:
+                return existing
             if any(p.share_slug == share_slug for p in self._proofs.values()):
                 raise ConflictError("Share slug collision; please retry.", code="SLUG_CONFLICT")
-            proof = ProofRecord(
+            proof = StoredProof(
                 id=uuid4(),
                 user_id=user_id,
                 concept_tag=concept_tag,
                 baseline_attempt_id=baseline_attempt_id,
                 variant_attempt_id=variant_attempt_id,
                 share_slug=share_slug,
-                is_public=is_public,
+                is_public=False,
+                evidence_snapshot=evidence_snapshot.model_copy(deep=True),
                 created_at=now,
             )
             self._proofs[proof.id] = proof
@@ -364,9 +433,7 @@ class InMemoryTaskStore:
             rows = [p for p in self._proofs.values() if p.user_id == user_id]
         return sorted(rows, key=lambda p: (p.created_at, str(p.id)), reverse=True)
 
-    def get_proof_record_for_user(
-        self, *, proof_id: UUID, user_id: UUID
-    ) -> ProofRecord | None:
+    def get_proof_record_for_user(self, *, proof_id: UUID, user_id: UUID) -> ProofRecord | None:
         with self._lock:
             proof = self._proofs.get(proof_id)
             if proof is None or proof.user_id != user_id:
@@ -384,7 +451,7 @@ class InMemoryTaskStore:
             self._proofs[proof_id] = updated
             return updated
 
-    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None:
+    def get_public_proof_by_slug(self, *, share_slug: str) -> StoredProof | None:
         with self._lock:
             for proof in self._proofs.values():
                 if proof.share_slug == share_slug and proof.is_public:
@@ -399,50 +466,35 @@ _TASK_INTERNAL_SELECT = (
 )
 
 
+_TASK_ADAPTER = TypeAdapter(TaskInternal)
+_PROOF_FIELDS = (
+    "id,user_id,concept_tag,baseline_attempt_id,variant_attempt_id,share_slug,is_public,created_at"
+)
+_HINT_FIELDS = "attempt_id,hint_level,hint_text,hint_source,requested_at"
+T = TypeVar("T")
+
+
 def _parse_task_row(row: dict[str, Any]) -> TaskInternal:
-    raw_options = row.get("spot_options_json")
-    spot_options = (
-        tuple(SpotOption.model_validate(opt) for opt in raw_options)
-        if isinstance(raw_options, list)
-        else None
-    )
-    raw_hints = row.get("hints_json")
-    if not isinstance(raw_hints, list) or len(raw_hints) != 3 or not all(isinstance(h, str) for h in raw_hints):
-        raise ExternalServiceError("Stored task hints metadata is invalid.")
-    raw_variant = row.get("variant_of_task_id")
-    return TaskInternal(
-        id=UUID(str(row["id"])),
-        slug=str(row["slug"]),
-        title=str(row["title"]),
-        stack=row["stack"],
-        mode=row["mode"],
-        concept_tag=str(row["concept_tag"]),
-        difficulty=row["difficulty"],
-        scenario_md=str(row["scenario_md"]),
-        starter_code=str(row["starter_code"]),
-        test_code=str(row["test_code"]),
-        spot_bug_line=int(row["spot_bug_line"]) if row.get("spot_bug_line") is not None else None,
-        spot_options_json=spot_options,
-        spot_correct_option_id=(
-            str(row["spot_correct_option_id"])
-            if row.get("spot_correct_option_id") is not None
-            else None
-        ),
-        hints_json=(raw_hints[0], raw_hints[1], raw_hints[2]),
-        variant_of_task_id=UUID(str(raw_variant)) if raw_variant is not None else None,
-        is_active=bool(row["is_active"]),
-        created_at=datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00")),
-    )
+    task = _TASK_ADAPTER.validate_python(row)
+    task.to_public()  # Check public field constraints inside the upstream error boundary.
+    if not all(h.strip() for h in task.hints_json):
+        raise ValueError("Empty stored hint")
+    return task
 
 
-def _parse_hint_log_row(row: dict[str, Any]) -> HintLogRecord:
-    return HintLogRecord(
-        id=UUID(str(row["id"])),
-        attempt_id=UUID(str(row["attempt_id"])),
-        user_id=UUID(str(row["user_id"])),
-        hint_level=int(row["hint_level"]),
-        requested_at=datetime.fromisoformat(str(row["requested_at"]).replace("Z", "+00:00")),
-    )
+def _parse_attempt_with_hints(row: dict[str, Any]) -> AttemptWithHints:
+    if not isinstance(row["unlocked_hints"], list):
+        raise TypeError("Expected a hint array")
+    for hint in row["unlocked_hints"]:
+        hint["hints_used_count"] = row["hints_used_count"]
+    attempt = AttemptWithHints.model_validate(row)
+    attempt.unlocked_hints.sort(key=lambda h: h.hint_level)
+    if any(
+        h.attempt_id != attempt.id or h.hint_level != level
+        for level, h in enumerate(attempt.unlocked_hints, 1)
+    ):
+        raise ValueError("Invalid hint history")
+    return attempt
 
 
 class SupabaseTaskStore:
@@ -493,11 +545,31 @@ class SupabaseTaskStore:
             raise ConflictError("Database conflict occurred.", code="CONFLICT")
         if response.status_code >= 400:
             # Never expose raw PostgREST error payloads to API clients.
-            logger.error(
-                "Supabase PostgREST error %s on %s %s", response.status_code, method, path
-            )
+            logger.error("Supabase PostgREST error %s on %s %s", response.status_code, method, path)
             raise ExternalServiceError()
         return response
+
+    def _rows(
+        self, parse: Callable[[dict[str, Any]], T], method: str, path: str, **kwargs: Any
+    ) -> list[T]:
+        response = self._request(method, path, **kwargs)
+        try:
+            rows = response.json()
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise ValueError("Expected a row array")
+            return [parse(row) for row in rows]
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            # Never log response bodies, Pydantic input values or student code.
+            logger.error("Invalid Supabase response on %s %s", method, path)
+            raise ExternalServiceError() from None
+
+    def _one(
+        self, parse: Callable[[dict[str, Any]], T], method: str, path: str, **kwargs: Any
+    ) -> T | None:
+        rows = self._rows(parse, method, path, **kwargs)
+        if len(rows) > 1:
+            raise ExternalServiceError()
+        return rows[0] if rows else None
 
     def list_active_tasks(
         self,
@@ -505,7 +577,7 @@ class SupabaseTaskStore:
         mode: TaskMode | None = None,
         stack: Stack | None = None,
     ) -> list[TaskInternal]:
-        params: dict[str, str] = {
+        params = {
             "select": _TASK_INTERNAL_SELECT,
             "is_active": "eq.true",
             "order": "created_at.asc,slug.asc",
@@ -514,100 +586,64 @@ class SupabaseTaskStore:
             params["mode"] = f"eq.{mode}"
         if stack is not None:
             params["stack"] = f"eq.{stack}"
-        rows = self._request("GET", "/tasks", params=params).json()
-        if not isinstance(rows, list):
-            raise ExternalServiceError()
-        return [_parse_task_row(row) for row in rows]
+        return self._rows(_parse_task_row, "GET", "/tasks", params=params)
+
+    def _task(self, **filters: str) -> TaskInternal | None:
+        return self._one(
+            _parse_task_row,
+            "GET",
+            "/tasks",
+            params={"select": _TASK_INTERNAL_SELECT, "is_active": "eq.true", **filters},
+        )
 
     def get_task_by_slug(self, slug: str) -> TaskInternal | None:
-        rows = self._request(
-            "GET",
-            "/tasks",
-            params={
-                "select": _TASK_INTERNAL_SELECT,
-                "slug": f"eq.{slug}",
-                "is_active": "eq.true",
-                "limit": "1",
-            },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return _parse_task_row(rows[0])
+        return self._task(slug=f"eq.{slug}")
 
     def get_task_by_id(self, task_id: UUID) -> TaskInternal | None:
-        rows = self._request(
-            "GET",
-            "/tasks",
-            params={
-                "select": _TASK_INTERNAL_SELECT,
-                "id": f"eq.{task_id}",
-                "is_active": "eq.true",
-                "limit": "1",
-            },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return _parse_task_row(rows[0])
+        return self._task(id=f"eq.{task_id}")
 
     def create_attempt(self, *, user_id: UUID, task_id: UUID) -> AttemptResponse:
-        rows = self._request(
+        attempt = self._one(
+            AttemptResponse.model_validate,
             "POST",
             "/attempts",
-            json_body={
-                "user_id": str(user_id),
-                "task_id": str(task_id),
-                "status": "in_progress",
-            },
+            json_body={"user_id": str(user_id), "task_id": str(task_id), "status": "in_progress"},
             extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
+        )
+        if attempt is None:
             raise ExternalServiceError()
-        return AttemptResponse.model_validate(rows[0])
+        return attempt
 
-    def list_attempts_for_user(self, *, user_id: UUID) -> list[AttemptResponse]:
-        rows = self._request(
+    def list_attempts_for_user(
+        self, *, user_id: UUID, include_hints: bool = False
+    ) -> list[AttemptResponse]:
+        params = {"user_id": f"eq.{user_id}", "order": "created_at.desc,id.desc"}
+        if include_hints:
+            params["select"] = f"*,unlocked_hints:hint_logs({_HINT_FIELDS})"
+            params["unlocked_hints.user_id"] = f"eq.{user_id}"
+            return self._rows(_parse_attempt_with_hints, "GET", "/attempts", params=params)
+        return self._rows(AttemptResponse.model_validate, "GET", "/attempts", params=params)
+
+    def get_attempt_for_user(self, *, attempt_id: UUID, user_id: UUID) -> AttemptResponse | None:
+        return self._one(
+            AttemptResponse.model_validate,
+            "GET",
+            "/attempts",
+            params={"id": f"eq.{attempt_id}", "user_id": f"eq.{user_id}"},
+        )
+
+    def get_attempt_with_hints(self, *, attempt_id: UUID, user_id: UUID) -> AttemptWithHints | None:
+        return self._one(
+            _parse_attempt_with_hints,
             "GET",
             "/attempts",
             params={
-                "select": "*",
-                "user_id": f"eq.{user_id}",
-                "order": "created_at.desc,id.desc",
-            },
-        ).json()
-        if not isinstance(rows, list):
-            raise ExternalServiceError()
-        return [AttemptResponse.model_validate(row) for row in rows]
-
-    def get_attempt_for_user(
-        self, *, attempt_id: UUID, user_id: UUID
-    ) -> AttemptResponse | None:
-        rows = self._request(
-            "GET",
-            "/attempts",
-            params={
-                "select": "*",
+                "select": f"*,unlocked_hints:hint_logs({_HINT_FIELDS})",
                 "id": f"eq.{attempt_id}",
                 "user_id": f"eq.{user_id}",
-                "limit": "1",
+                "unlocked_hints.user_id": f"eq.{user_id}",
             },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return AttemptResponse.model_validate(rows[0])
-
-    def get_attempt_by_id(self, *, attempt_id: UUID) -> AttemptResponse | None:
-        rows = self._request(
-            "GET",
-            "/attempts",
-            params={
-                "select": "*",
-                "id": f"eq.{attempt_id}",
-                "limit": "1",
-            },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return AttemptResponse.model_validate(rows[0])
+        )
 
     def update_code_submission(
         self,
@@ -620,25 +656,20 @@ class SupabaseTaskStore:
         tests_passed: bool,
         completed_at: datetime | None,
     ) -> AttemptResponse | None:
-        rows = self._request(
-            "PATCH",
-            "/attempts",
-            params={
-                "id": f"eq.{attempt_id}",
-                "user_id": f"eq.{user_id}",
-            },
+        return self._one(
+            AttemptResponse.model_validate,
+            "POST",
+            "/rpc/save_submission",
             json_body={
-                "status": status,
-                "code_submitted": code_submitted,
-                "test_output_json": test_output_json,
-                "tests_passed": tests_passed,
-                "completed_at": completed_at.isoformat() if completed_at else None,
+                "p_attempt_id": str(attempt_id),
+                "p_user_id": str(user_id),
+                "p_status": status,
+                "p_code": code_submitted,
+                "p_output": test_output_json,
+                "p_passed": tests_passed,
+                "p_completed_at": completed_at.isoformat() if completed_at else None,
             },
-            extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return AttemptResponse.model_validate(rows[0])
+        )
 
     def update_explanation(
         self,
@@ -648,22 +679,17 @@ class SupabaseTaskStore:
         explanation_text: str,
         explanation_feedback_json: dict[str, Any],
     ) -> AttemptResponse | None:
-        rows = self._request(
+        return self._one(
+            AttemptResponse.model_validate,
             "PATCH",
             "/attempts",
-            params={
-                "id": f"eq.{attempt_id}",
-                "user_id": f"eq.{user_id}",
-            },
+            params={"id": f"eq.{attempt_id}", "user_id": f"eq.{user_id}"},
             json_body={
                 "explanation_text": explanation_text,
                 "explanation_feedback_json": explanation_feedback_json,
             },
             extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return AttemptResponse.model_validate(rows[0])
+        )
 
     def update_spot_evaluation(
         self,
@@ -678,44 +704,23 @@ class SupabaseTaskStore:
         tests_passed: bool,
         completed_at: datetime,
     ) -> AttemptResponse | None:
-        rows = self._request(
-            "PATCH",
-            "/attempts",
-            params={
-                "id": f"eq.{attempt_id}",
-                "user_id": f"eq.{user_id}",
-            },
+        return self._one(
+            AttemptResponse.model_validate,
+            "POST",
+            "/rpc/save_submission",
             json_body={
-                "status": status,
-                "selected_line": selected_line,
-                "selected_option_id": selected_option_id,
-                "explanation_text": explanation_text,
-                "test_output_json": test_output_json,
-                "tests_passed": tests_passed,
-                "completed_at": completed_at.isoformat(),
+                "p_attempt_id": str(attempt_id),
+                "p_user_id": str(user_id),
+                "p_status": status,
+                "p_code": None,
+                "p_line": selected_line,
+                "p_option": selected_option_id,
+                "p_explanation": explanation_text,
+                "p_output": test_output_json,
+                "p_passed": tests_passed,
+                "p_completed_at": completed_at.isoformat(),
             },
-            extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return AttemptResponse.model_validate(rows[0])
-
-    def get_hint_logs_for_attempt(
-        self, *, attempt_id: UUID, user_id: UUID
-    ) -> list[HintLogRecord]:
-        rows = self._request(
-            "GET",
-            "/hint_logs",
-            params={
-                "select": "id,attempt_id,user_id,hint_level,requested_at",
-                "attempt_id": f"eq.{attempt_id}",
-                "user_id": f"eq.{user_id}",
-                "order": "hint_level.asc",
-            },
-        ).json()
-        if not isinstance(rows, list):
-            raise ExternalServiceError()
-        return [_parse_hint_log_row(row) for row in rows]
+        )
 
     def record_hint_log(
         self,
@@ -723,31 +728,40 @@ class SupabaseTaskStore:
         attempt_id: UUID,
         user_id: UUID,
         hint_level: int,
-        new_hints_used_count: int,
-    ) -> HintLogRecord:
-        rows = self._request(
+        hint_text: str,
+        hint_source: HintSource,
+    ) -> HintResponse:
+        hint = self._one(
+            HintResponse.model_validate,
             "POST",
-            "/hint_logs",
+            "/rpc/release_hint",
             json_body={
-                "attempt_id": str(attempt_id),
-                "user_id": str(user_id),
-                "hint_level": hint_level,
+                "p_attempt_id": str(attempt_id),
+                "p_user_id": str(user_id),
+                "p_level": hint_level,
+                "p_text": hint_text,
+                "p_source": hint_source,
             },
-            extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            raise ExternalServiceError()
-        self._request(
-            "PATCH",
-            "/attempts",
-            params={
-                "id": f"eq.{attempt_id}",
-                "user_id": f"eq.{user_id}",
-                "hints_used_count": f"lt.{new_hints_used_count}",
-            },
-            json_body={"hints_used_count": new_hints_used_count},
         )
-        return _parse_hint_log_row(rows[0])
+        if hint is None:
+            raise ExternalServiceError()
+        return hint
+
+    def get_proof_by_pair(
+        self, *, user_id: UUID, baseline_attempt_id: UUID, variant_attempt_id: UUID
+    ) -> StoredProof | None:
+        return self._one(
+            StoredProof.model_validate,
+            "GET",
+            "/proof_records",
+            params={
+                "select": f"{_PROOF_FIELDS},evidence_snapshot",
+                "user_id": f"eq.{user_id}",
+                "baseline_attempt_id": f"eq.{baseline_attempt_id}",
+                "variant_attempt_id": f"eq.{variant_attempt_id}",
+                "legacy_duplicate": "eq.false",
+            },
+        )
 
     def create_proof_record(
         self,
@@ -757,84 +771,78 @@ class SupabaseTaskStore:
         baseline_attempt_id: UUID,
         variant_attempt_id: UUID,
         share_slug: str,
-        is_public: bool = False,
-    ) -> ProofRecord:
-        rows = self._request(
-            "POST",
-            "/proof_records",
-            json_body={
-                "user_id": str(user_id),
-                "concept_tag": concept_tag,
-                "baseline_attempt_id": str(baseline_attempt_id),
-                "variant_attempt_id": str(variant_attempt_id),
-                "share_slug": share_slug,
-                "is_public": is_public,
-            },
-            extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
+        evidence_snapshot: ProofEvidence,
+    ) -> StoredProof:
+        try:
+            proof = self._one(
+                StoredProof.model_validate,
+                "POST",
+                "/proof_records",
+                params={"select": f"{_PROOF_FIELDS},evidence_snapshot"},
+                json_body={
+                    "user_id": str(user_id),
+                    "concept_tag": concept_tag,
+                    "baseline_attempt_id": str(baseline_attempt_id),
+                    "variant_attempt_id": str(variant_attempt_id),
+                    "share_slug": share_slug,
+                    "is_public": False,
+                    "evidence_snapshot": evidence_snapshot.model_dump(mode="json"),
+                },
+                extra_headers={"Prefer": "return=representation"},
+            )
+        except ConflictError:
+            # Concurrent creates race on the unique index. Return the winner unchanged.
+            proof = self.get_proof_by_pair(
+                user_id=user_id,
+                baseline_attempt_id=baseline_attempt_id,
+                variant_attempt_id=variant_attempt_id,
+            )
+            if proof is None:
+                raise
+        if proof is None:
             raise ExternalServiceError()
-        return ProofRecord.model_validate(rows[0])
+        return proof
 
     def list_proof_records_for_user(self, *, user_id: UUID) -> list[ProofRecord]:
-        rows = self._request(
+        return self._rows(
+            ProofRecord.model_validate,
             "GET",
             "/proof_records",
             params={
-                "select": "*",
+                "select": _PROOF_FIELDS,
                 "user_id": f"eq.{user_id}",
                 "order": "created_at.desc,id.desc",
             },
-        ).json()
-        if not isinstance(rows, list):
-            raise ExternalServiceError()
-        return [ProofRecord.model_validate(row) for row in rows]
+        )
 
-    def get_proof_record_for_user(
-        self, *, proof_id: UUID, user_id: UUID
-    ) -> ProofRecord | None:
-        rows = self._request(
+    def get_proof_record_for_user(self, *, proof_id: UUID, user_id: UUID) -> ProofRecord | None:
+        return self._one(
+            ProofRecord.model_validate,
             "GET",
             "/proof_records",
-            params={
-                "select": "*",
-                "id": f"eq.{proof_id}",
-                "user_id": f"eq.{user_id}",
-                "limit": "1",
-            },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return ProofRecord.model_validate(rows[0])
+            params={"select": _PROOF_FIELDS, "id": f"eq.{proof_id}", "user_id": f"eq.{user_id}"},
+        )
 
     def update_proof_visibility(
         self, *, proof_id: UUID, user_id: UUID, is_public: bool
     ) -> ProofRecord | None:
-        rows = self._request(
+        return self._one(
+            ProofRecord.model_validate,
             "PATCH",
             "/proof_records",
-            params={
-                "id": f"eq.{proof_id}",
-                "user_id": f"eq.{user_id}",
-            },
+            params={"select": _PROOF_FIELDS, "id": f"eq.{proof_id}", "user_id": f"eq.{user_id}"},
             json_body={"is_public": is_public},
             extra_headers={"Prefer": "return=representation"},
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return ProofRecord.model_validate(rows[0])
+        )
 
-    def get_public_proof_by_slug(self, *, share_slug: str) -> ProofRecord | None:
-        rows = self._request(
+    def get_public_proof_by_slug(self, *, share_slug: str) -> StoredProof | None:
+        return self._one(
+            StoredProof.model_validate,
             "GET",
             "/proof_records",
             params={
-                "select": "*",
+                "select": f"{_PROOF_FIELDS},evidence_snapshot",
                 "share_slug": f"eq.{share_slug}",
                 "is_public": "eq.true",
-                "limit": "1",
             },
-        ).json()
-        if not isinstance(rows, list) or not rows:
-            return None
-        return ProofRecord.model_validate(rows[0])
+        )

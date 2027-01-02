@@ -61,7 +61,7 @@ _MECHANISM_KEYWORDS = (
 
 
 class _GeminiExplanationPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     verdict: ExplanationVerdict
     root_cause_identified: bool
@@ -71,7 +71,7 @@ class _GeminiExplanationPayload(BaseModel):
 
 
 class _GeminiHintPayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     hint_text: str = Field(min_length=1, max_length=1_000)
 
@@ -339,7 +339,7 @@ class AiEvaluator:
             verdict=validated.verdict,
             root_cause_identified=validated.root_cause_identified,
             fix_mechanism_clear=validated.fix_mechanism_clear,
-            feedback=validated.feedback.strip(),
+            feedback=validated.feedback,
             follow_up_question=follow_up,
             evaluation_method="automated_ai",
         )

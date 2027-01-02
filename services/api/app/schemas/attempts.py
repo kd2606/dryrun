@@ -15,6 +15,7 @@ from app.schemas.common import (
     AttemptStatus,
     StrictModel,
 )
+from app.schemas.hints import HintResponse
 
 ExplanationVerdict = Literal["solid", "needs_clarity"]
 EvaluationMethod = Literal["automated_ai", "deterministic_fallback"]
@@ -92,8 +93,12 @@ class AttemptResponse(StrictModel):
     updated_at: datetime
 
 
+class AttemptWithHints(AttemptResponse):
+    unlocked_hints: list[HintResponse]
+
+
 class AttemptListResponse(StrictModel):
-    attempts: list[AttemptResponse]
+    attempts: list[AttemptWithHints | AttemptResponse]
 
 
 class AttemptSubmitResponse(StrictModel):
